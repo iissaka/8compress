@@ -31,11 +31,11 @@ npx serve .
 
 ## Déploiement
 
-Site statique, sans étape de build : le contenu du dépôt est publié tel quel.
+Site statique, sans étape de build.
 
-- **GitHub Pages** : branche `main`, dossier racine.
-- **Cloudflare Pages** (recommandé pour les en-têtes HTTP de sécurité du fichier [_headers](_headers)) :
-  connecter le dépôt, commande de build vide, dossier de sortie `/`.
+- **Vercel** (principal) : https://compresseur-pdf.vercel.app. Chaque envoi sur `main` est publié
+  automatiquement. Les en-têtes HTTP de sécurité sont dans [vercel.json](vercel.json).
+- **GitHub Pages** (copie) : https://iissaka.github.io/compresseur-pdf/ (sans en-têtes HTTP, CSP via `<meta>`).
 
 ## Sécurité
 
