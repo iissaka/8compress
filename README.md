@@ -1,6 +1,6 @@
-# Compresseur PDF
+# 8 — Compresseur PDF et photos
 
-Compressez vos PDF directement dans le navigateur, puis envoyez-les sur WhatsApp avec peu de mégas.
+Compressez vos PDF et vos photos directement dans le navigateur, puis envoyez-les sur WhatsApp avec peu de mégas.
 **Aucun fichier n'est envoyé sur un serveur** : tout se passe sur l'appareil de l'utilisateur.
 
 ## Ce que fait la page
@@ -11,6 +11,7 @@ Compressez vos PDF directement dans le navigateur, puis envoyez-les sur WhatsApp
 - **Photos et illustrations** : réduction et recompression JPEG.
 - **Texte et dessins vectoriels** : conservés tels quels (nets, sélectionnables) ; les flux non compressés
   sont compressés sans perte et les objets inutilisés sont retirés.
+- **Photos** (JPG, PNG, WebP…) : réduites et réencodées en JPEG, 3 qualités, en moins d'une seconde.
 - **PDF protégé ou illisible** : chaque page est redessinée en image (méthode de secours, PDF.js).
 - 3 qualités : Haute qualité, Standard, Économie max. Seule la qualité conseillée est calculée tout de
   suite ; les autres sont estimées (« ≈ ») puis calculées si on les choisit.

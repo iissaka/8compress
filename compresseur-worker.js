@@ -53,7 +53,7 @@ function estDocument(img) {
 const SEUIL_ENCRE = 115; // en dessous (et sans couleur marquée) : le pixel est de l'encre (les cases grisées restent du fond)
 
 // Sépare l'encre (masque 1 bit, pleine résolution) du fond (l'encre y est effacée en blanc).
-function separer(img) {
+function separer(img, seuil = SEUIL_ENCRE) {
   const W = img.width, H = img.height, d = img.data;
   const parLigne = (W + 7) >> 3;
   const masque = new Uint8Array(parLigne * H).fill(0xff); // 1 = fond, 0 = encre (peinte)
@@ -62,13 +62,25 @@ function separer(img) {
     const ligne = y * parLigne;
     for (let x = 0; x < W; x++, i += 4) {
       const r = d[i], g = d[i + 1], b = d[i + 2];
-      if (((r * 77 + g * 150 + b * 29) >> 8) < SEUIL_ENCRE && Math.max(r, g, b) - Math.min(r, g, b) < 60) {
+      if (((r * 77 + g * 150 + b * 29) >> 8) < seuil && Math.max(r, g, b) - Math.min(r, g, b) < 60) {
         masque[ligne + (x >> 3)] &= ~(0x80 >> (x & 7));
         d[i] = d[i + 1] = d[i + 2] = 255;
       }
     }
   }
   return masque;
+}
+
+// Réduit une page avant séparation (masque de texte un peu moins défini, fichier plus léger).
+async function reduireImageData(img, l, h) {
+  const bm = await createImageBitmap(img, { resizeWidth: l, resizeHeight: h, resizeQuality: 'high' });
+  const c = new OffscreenCanvas(l, h);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bm, 0, 0);
+  bm.close();
+  const r = g.getImageData(0, 0, l, h);
+  c.width = c.height = 0;
+  return r;
 }
 
 async function deflate(octets) {
@@ -131,17 +143,27 @@ self.onmessage = async e => {
     const img = e.data.mrc && typeof CompressionStream === 'function' && largeur * hauteur >= 600000
       ? await imageDataComplete(source) : null;
     if (img && estDocument(img)) {
-      const masque = await deflate(separer(img));
-      for (const { fond, qFond } of cibles) {
+      // Un masque de texte par définition demandée (texte = 1 : pleine résolution).
+      // Les réductions passent d'abord : la séparation pleine résolution modifie l'image.
+      const echelles = [...new Set(cibles.map(c => c.texte || 1))].sort((a, b) => a - b);
+      const parEchelle = new Map();
+      for (const t of echelles) {
+        const im = t >= 1 ? img : await reduireImageData(img, Math.max(1, Math.round(largeur * t)), Math.max(1, Math.round(hauteur * t)));
+        // Une page réduite a des traits plus clairs : seuil un peu plus haut pour ne pas les perdre.
+        const m = await deflate(separer(im, t >= 1 ? SEUIL_ENCRE : Math.round(SEUIL_ENCRE + (1 - t) * 100)));
+        parEchelle.set(t, { im, masque: m });
+        transfert.push(m);
+      }
+      for (const { fond, qFond, texte } of cibles) {
+        const { im, masque } = parEchelle.get(texte || 1);
         const fw = Math.max(1, Math.round(largeur * fond)), fh = Math.max(1, Math.round(hauteur * fond));
-        const bm = await createImageBitmap(img, { resizeWidth: fw, resizeHeight: fh, resizeQuality: 'high' });
+        const bm = await createImageBitmap(im, { resizeWidth: fw, resizeHeight: fh, resizeQuality: 'high' });
         const c = new OffscreenCanvas(fw, fh);
         c.getContext('bitmaprenderer').transferFromImageBitmap(bm);
         const fondJpeg = await (await c.convertToBlob({ type: 'image/jpeg', quality: qFond })).arrayBuffer();
-        sorties.push({ masque, mw: largeur, mh: hauteur, fond: fondJpeg, fw, fh });
+        sorties.push({ masque, mw: im.width, mh: im.height, fond: fondJpeg, fw, fh });
         transfert.push(fondJpeg);
       }
-      transfert.push(masque);
       self.postMessage({ id, sorties }, transfert);
       return;
     }

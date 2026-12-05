@@ -3,13 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="application-name" content="8">
+<meta name="apple-mobile-web-app-title" content="8">
 <meta name="theme-color" content="#f6eee8">
 <meta name="color-scheme" content="only light">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'none'; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
 <meta http-equiv="Permissions-Policy" content="camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=(), clipboard-write=(self)">
 <meta name="referrer" content="no-referrer">
-<title>Compresseur PDF</title>
-<meta name="description" content="Compressez vos PDF directement dans votre navigateur et envoyez-les sur WhatsApp avec peu de mégas. Vos documents ne quittent jamais votre appareil.">
+<title>8 — Compresseur PDF et photos</title>
+<meta name="description" content="8 : compressez vos PDF et vos photos directement dans votre navigateur et envoyez-les sur WhatsApp avec peu de mégas. Vos documents ne quittent jamais votre appareil.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23f25d5b'/><path d='M20 14h17l9 9v27H20z' fill='%23fff'/><path d='M37 14v9h9' fill='%23f4c66f'/><path d='M26 38l6 6 6-6M32 28v16' stroke='%23a9254e' stroke-width='4' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 <script src="./vendor/jspdf.umd.min.js"></script>
 <script src="./vendor/pdf-lib.min.js"></script>
@@ -476,7 +478,7 @@
     </section>
 
     <div class="depot" id="ajout">
-      <input type="file" id="fichier" accept="application/pdf,.pdf">
+      <input type="file" id="fichier" accept="application/pdf,.pdf,image/jpeg,image/png,image/webp,image/bmp,image/gif,image/avif,.jpg,.jpeg,.png,.webp">
       <label class="btn-principal" for="fichier">Commencer la compression
         <svg class="i fleche" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </label>

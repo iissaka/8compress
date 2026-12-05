@@ -11,9 +11,11 @@ let pdfjsLib = window.pdfjsLib || null;
     // les tableaux restent lisibles même en « Économie max ».
     //   fond / qFond : pages scannées, taille et qualité de l'image de fond (le texte, lui,
     //                  reste toujours en pleine résolution, net)
-    nette:     { maxPx: 1900, qualite: 0.6,  fond: 0.5, qFond: 0.6,  echelle: 2.5 },
-    equilibre: { maxPx: 1500, qualite: 0.45, fond: 0.4, qFond: 0.5,  echelle: 2.2 },
-    maximale:  { maxPx: 1150, qualite: 0.42, fond: 0.3, qFond: 0.45, echelle: 2.0 },
+    //   texte        : pages scannées, définition du texte (1 = celle du scan ; 0,8 ≈ 160 ppp pour un
+    //                  scan à 200 ppp, toujours net, et sous la limite de partage WhatsApp de 50 Mégas)
+    nette:     { maxPx: 1900, qualite: 0.6,  fond: 0.5, qFond: 0.6,  texte: 1,   echelle: 2.5 },
+    equilibre: { maxPx: 1500, qualite: 0.45, fond: 0.4, qFond: 0.5,  texte: 1,   echelle: 2.2 },
+    maximale:  { maxPx: 1150, qualite: 0.42, fond: 0.3, qFond: 0.45, texte: 0.8, echelle: 2.0 },
   };
 
   // ---------- Méthode principale : une seule lecture du PDF pour les 3 qualités ----------
@@ -252,7 +254,7 @@ let pdfjsLib = window.pdfjsLib || null;
     const cibles = cles.map(cle => {
       const mode = MODES[cle];
       const ratio = Math.min(1, mode.maxPx / Math.max(largeur, hauteur));
-      return { l: Math.max(1, Math.round(largeur * ratio)), h: Math.max(1, Math.round(hauteur * ratio)), q: mode.qualite, fond: mode.fond, qFond: mode.qFond };
+      return { l: Math.max(1, Math.round(largeur * ratio)), h: Math.max(1, Math.round(hauteur * ratio)), q: mode.qualite, fond: mode.fond, qFond: mode.qFond, texte: mode.texte };
     });
     const versions = {};
     const g = creerGroupe();
@@ -528,19 +530,56 @@ let pdfjsLib = window.pdfjsLib || null;
   const fichierMeta = document.getElementById('fichierMeta');
   const confiance = document.getElementById('confiance');
 
+  // ---------- Photos (JPG, PNG, WebP…) ----------
+  // Réduites (plus grand côté) et réencodées en JPEG, pour les 3 qualités d'un coup (rapide).
+  const MODES_PHOTO = {
+    nette:     { maxPx: 2560, qualite: 0.82 },
+    equilibre: { maxPx: 1920, qualite: 0.72 },
+    maximale:  { maxPx: 1280, qualite: 0.62 },
+  };
+  function estImage(f) {
+    return /^image\/(jpeg|png|webp|bmp|gif|avif)$/i.test(f.type) || /\.(jpe?g|png|webp|bmp|gif|avif)$/i.test(f.name);
+  }
+  async function compresserPhoto(fichier) {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(fichier, { imageOrientation: 'from-image' });
+    } catch (e) {
+      throw new Error('Image illisible');
+    }
+    const cache = {};
+    const cles = Object.keys(MODES_PHOTO);
+    try {
+      for (let n = 0; n < cles.length; n++) {
+        const { maxPx, qualite } = MODES_PHOTO[cles[n]];
+        const ratio = Math.min(1, maxPx / Math.max(bitmap.width, bitmap.height));
+        const l = Math.max(1, Math.round(bitmap.width * ratio)), h = Math.max(1, Math.round(bitmap.height * ratio));
+        const jpeg = await encoderJpeg(bitmap, l, h, qualite);
+        // Plus lourd que l'original : on garde l'original.
+        cache[cles[n]] = jpeg.length < fichier.size ? new Blob([jpeg], { type: 'image/jpeg' }) : fichier;
+        progres((n + 1) / cles.length);
+      }
+    } finally {
+      bitmap.close();
+    }
+    return { fichier, cache, estimations: {} };
+  }
+
   function accepter(f) {
     if (!f || enCours) return;
-    if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') {
+    const image = estImage(f);
+    if (!image && !/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') {
       etat.classList.add('alerte');
-      etat.textContent = 'Ce fichier n\'est pas un PDF. Choisissez un fichier .pdf.';
+      etat.textContent = 'Choisissez un PDF ou une photo (JPG, PNG, WebP).';
       return;
     }
     if (f.size === 0 || f.size > TAILLE_MAX_PDF) {
       etat.classList.add('alerte');
-      etat.textContent = 'Le PDF doit faire entre 1 octet et 1024 Mégas.';
+      etat.textContent = 'Le fichier doit faire entre 1 octet et 1024 Mégas.';
       return;
     }
     source = f;
+    if (image) { compresser(f); return; }
     f.slice(0, 5).arrayBuffer().then(debut => {
       const signature = new TextDecoder('ascii').decode(new Uint8Array(debut));
       if (signature !== '%PDF-') {
@@ -780,21 +819,30 @@ let pdfjsLib = window.pdfjsLib || null;
     barreWrap.classList.remove('hidden');
     barre.style.width = '0%';
     enCours = true;
+    const photo = estImage(fichier);
+    document.querySelector('.fichier .doc').textContent = photo ? 'IMG' : 'PDF';
     nomSortie = fichier.name
-      .replace(/\.pdf$/i, '')
+      .replace(/\.[a-z0-9]{2,5}$/i, '')
       .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '-')
       .slice(0, 180)
-      .trim() + '-compresse.pdf';
+      .trim() + '-compresse' + (photo ? '.jpg' : '.pdf');
 
     try {
-      const donnees = await fichier.arrayBuffer();
-      progBase = 0; progPart = 0.05;
-      progres(0.5);
-      const s = await ouvrir(donnees, fichier);
-      progBase = 0.05; progPart = 0.95;
-      session = s;
-      const conseil = recommander();
-      await produire(session, conseil);
+      let conseil;
+      if (photo) {
+        progBase = 0; progPart = 1;
+        session = await compresserPhoto(fichier);
+        conseil = recommander();
+      } else {
+        const donnees = await fichier.arrayBuffer();
+        progBase = 0; progPart = 0.05;
+        progres(0.5);
+        const s = await ouvrir(donnees, fichier);
+        progBase = 0.05; progPart = 0.95;
+        session = s;
+        conseil = recommander();
+        await produire(session, conseil);
+      }
       barre.style.width = '100%';
       majTailles();
 
@@ -830,47 +878,66 @@ let pdfjsLib = window.pdfjsLib || null;
     sauvegarder();
   });
 
-  // Envoi WhatsApp.
-  // Le bouton est un vrai lien vers WhatsApp : le navigateur l'ouvre toujours au clic
-  // (pas de fenêtre bloquée). Sur ordinateur, wa.me propose d'ouvrir l'application WhatsApp
-  // ou WhatsApp Web ; le PDF est enregistré au même moment pour être joint avec le trombone.
-  // Sur téléphone, le menu de partage ouvre WhatsApp avec le PDF déjà joint.
-  // (Aucun site ne peut joindre lui-même un fichier dans WhatsApp sur ordinateur.)
+  // Envoi WhatsApp : le but est d'ouvrir WhatsApp avec le PDF prêt à envoyer à un contact.
+  //  1. Partage du système (téléphone, et ordinateur où l'application WhatsApp est installée) :
+  //     on choisit WhatsApp, puis le contact ; le PDF est déjà joint. C'est le seul moyen pour
+  //     un site de remettre un fichier à WhatsApp.
+  //     Chrome sur ordinateur refuse ce partage au-delà de 50 Mégas : on ne le tente pas.
+  //  2. Sinon : l'application WhatsApp s'ouvre directement (encore dans le clic) et le PDF est
+  //     enregistré au même moment, pour le glisser dans la discussion.
   const MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
     || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPad récent
+  const PARTAGE_MAX_ORDINATEUR = 50 * 1024 * 1024;
   const LIEN_APP = MOBILE ? 'https://wa.me/' : 'whatsapp://send';
   const LIEN_WEB = 'https://web.whatsapp.com/';
 
   boutonWhatsapp.addEventListener('click', e => {
-    if (!dernierFichier || enCours) { e.preventDefault(); return; }
+    e.preventDefault();
+    if (!dernierFichier || enCours) return;
     etat.classList.remove('alerte');
+    const fichierPdf = new File([dernierFichier], nomSortie, { type: dernierFichier.type || 'application/pdf' });
 
-    if (MOBILE) {
-      const fichierPdf = new File([dernierFichier], nomSortie, { type: 'application/pdf' });
-      let partage = false;
-      try {
-        partage = typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
-          && navigator.canShare({ files: [fichierPdf] });
-      } catch (err) { partage = false; }
-      if (partage) {
-        e.preventDefault();
-        navigator.share({ files: [fichierPdf] }).catch(err => {
-          if (err && err.name === 'AbortError') return; // menu fermé
-          sauvegarder();
-          aideWhatsapp();
-          location.href = 'https://wa.me/';
-        });
-        return;
-      }
+    let partage = false;
+    try {
+      partage = typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
+        && (MOBILE || fichierPdf.size <= PARTAGE_MAX_ORDINATEUR)
+        && navigator.canShare({ files: [fichierPdf] });
+    } catch (err) { partage = false; }
+
+    if (partage) {
+      etat.textContent = 'Choisissez WhatsApp, puis le contact : le document est déjà joint.';
+      navigator.share({ files: [fichierPdf] }).then(() => {
+        etat.textContent = '';
+      }).catch(err => {
+        if (err && err.name === 'AbortError') { etat.textContent = ''; return; } // fenêtre fermée
+        sauvegarder();
+        aideWhatsapp(true);
+      });
+      return;
     }
 
-    // Le lien ouvre WhatsApp ; on enregistre le PDF en même temps (sans attente, toujours dans le clic).
+    // Le PDF est enregistré, et WhatsApp s'ouvre dans le même clic.
     sauvegarder();
-    aideWhatsapp();
+    ouvrirWhatsapp();
+    aideWhatsapp(false);
   });
 
+  function ouvrirWhatsapp() {
+    if (MOBILE) { window.open(LIEN_APP, '_blank', 'noopener,noreferrer'); return; } // la page reste ouverte
+    // Application WhatsApp de l'ordinateur. Si elle ne prend pas la main (pas installée),
+    // on propose WhatsApp Web avec un lien.
+    let quitte = false;
+    const surBlur = () => { quitte = true; };
+    window.addEventListener('blur', surBlur, { once: true });
+    location.href = LIEN_APP;
+    setTimeout(() => {
+      window.removeEventListener('blur', surBlur);
+      if (!quitte && !document.hidden) aideWhatsapp(true, true);
+    }, 2500);
+  }
+
   // Message d'aide + liens cliquables vers WhatsApp (toujours acceptés par le navigateur).
-  function aideWhatsapp() {
+  function aideWhatsapp(avecLien, pasDApp) {
     etat.classList.remove('alerte');
     const lien = (href, texte) => {
       const a = document.createElement('a');
@@ -879,12 +946,15 @@ let pdfjsLib = window.pdfjsLib || null;
       a.textContent = texte;
       return a;
     };
-    const liens = [lien(LIEN_APP, 'Ouvrir WhatsApp')];
-    if (!MOBILE) liens.push(document.createTextNode(' · '), lien(LIEN_WEB, 'WhatsApp Web'));
-    etat.replaceChildren(
-      document.createTextNode('Le document « ' + nomSortie + ' » est enregistré dans vos téléchargements. Dans la discussion WhatsApp, cliquez sur le trombone, puis « Document », et choisissez-le. '),
-      ...liens
-    );
+    const morceaux = [document.createTextNode(
+      (pasDApp ? "L'application WhatsApp ne s'est pas ouverte. " : "WhatsApp s'ouvre. ")
+      + 'Le document « ' + nomSortie + ' » est dans vos téléchargements : dans la discussion, '
+      + 'glissez-le ou cliquez sur le trombone, puis « Document ». ')];
+    if (avecLien) {
+      if (!pasDApp) morceaux.push(lien(LIEN_APP, 'Ouvrir WhatsApp'));
+      if (!MOBILE) morceaux.push(document.createTextNode(pasDApp ? '' : ' · '), lien(LIEN_WEB, 'WhatsApp Web'));
+    }
+    etat.replaceChildren(...morceaux);
   }
 
   async function sauvegarder() {
