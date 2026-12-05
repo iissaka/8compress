@@ -1,4 +1,4 @@
-# 8 — Compressez et envoyez vos fichiers
+# 8compress — Compressez et envoyez vos fichiers
 
 Compressez vos PDF et vos photos directement dans le navigateur, puis envoyez-les sur WhatsApp avec peu de mégas.
 **Aucun fichier n'est envoyé sur un serveur** : tout se passe sur l'appareil de l'utilisateur.
@@ -34,9 +34,9 @@ npx serve .
 
 Site statique, sans étape de build.
 
-- **Vercel** (principal) : https://compresseur-pdf.vercel.app. Chaque envoi sur `main` est publié
+- **Vercel** (principal) : https://8compress.vercel.app. Chaque envoi sur `main` est publié
   automatiquement. Les en-têtes HTTP de sécurité sont dans [vercel.json](vercel.json).
-- **GitHub Pages** (copie) : https://iissaka.github.io/compresseur-pdf/ (sans en-têtes HTTP, CSP via `<meta>`).
+- **GitHub Pages** (copie) : https://iissaka.github.io/8compress/ (sans en-têtes HTTP, CSP via `<meta>`).
 
 ## Sécurité
 
