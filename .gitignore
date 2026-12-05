@@ -6,3 +6,6 @@ Thumbs.db
 .DS_Store
 # Documents de test : jamais dans le dépôt
 *.pdf
+
+.vercel
+.vercel/
