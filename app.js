@@ -831,46 +831,41 @@ let pdfjsLib = window.pdfjsLib || null;
   });
 
   // Envoi WhatsApp.
-  // Seul le menu de partage du système permet d'ouvrir WhatsApp avec le PDF déjà joint
-  // (téléphone, et ordinateur Windows/macOS avec l'application WhatsApp installée) :
-  // on choisit WhatsApp, puis la discussion, et on envoie.
-  // Sans partage possible : on ouvre l'application WhatsApp (ou WhatsApp Web) et on enregistre
-  // le PDF pour le joindre avec le trombone. Aucun site ne peut joindre le fichier autrement.
+  // Le bouton est un vrai lien vers WhatsApp : le navigateur l'ouvre toujours au clic
+  // (pas de fenêtre bloquée). Sur ordinateur, wa.me propose d'ouvrir l'application WhatsApp
+  // ou WhatsApp Web ; le PDF est enregistré au même moment pour être joint avec le trombone.
+  // Sur téléphone, le menu de partage ouvre WhatsApp avec le PDF déjà joint.
+  // (Aucun site ne peut joindre lui-même un fichier dans WhatsApp sur ordinateur.)
   const MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
     || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPad récent
   const LIEN_APP = MOBILE ? 'https://wa.me/' : 'whatsapp://send';
   const LIEN_WEB = 'https://web.whatsapp.com/';
 
-  boutonWhatsapp.addEventListener('click', async () => {
-    if (!dernierFichier || enCours) return;
+  boutonWhatsapp.addEventListener('click', e => {
+    if (!dernierFichier || enCours) { e.preventDefault(); return; }
     etat.classList.remove('alerte');
-    const fichierPdf = new File([dernierFichier], nomSortie, { type: 'application/pdf' });
 
-    let partage = false;
-    try {
-      partage = typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
-        && navigator.canShare({ files: [fichierPdf] });
-    } catch (e) { partage = false; }
-
-    if (partage) {
+    if (MOBILE) {
+      const fichierPdf = new File([dernierFichier], nomSortie, { type: 'application/pdf' });
+      let partage = false;
       try {
-        etat.textContent = 'Choisissez WhatsApp, puis la discussion, et envoyez.';
-        await navigator.share({ files: [fichierPdf] });
-        etat.textContent = '';
-        return;
-      } catch (e) {
-        if (e && e.name === 'AbortError') { etat.textContent = ''; return; } // menu fermé
-        // Partage refusé : le clic n'est plus « frais », le navigateur bloquerait une fenêtre.
-        await sauvegarder();
-        aideWhatsapp();
+        partage = typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
+          && navigator.canShare({ files: [fichierPdf] });
+      } catch (err) { partage = false; }
+      if (partage) {
+        e.preventDefault();
+        navigator.share({ files: [fichierPdf] }).catch(err => {
+          if (err && err.name === 'AbortError') return; // menu fermé
+          sauvegarder();
+          aideWhatsapp();
+          location.href = 'https://wa.me/';
+        });
         return;
       }
     }
 
-    // Pas de partage de fichiers : WhatsApp s'ouvre tout de suite (encore dans le clic).
-    if (MOBILE) window.open(LIEN_APP, '_blank', 'noopener,noreferrer');
-    else location.href = LIEN_APP; // application WhatsApp de l'ordinateur
-    await sauvegarder();
+    // Le lien ouvre WhatsApp ; on enregistre le PDF en même temps (sans attente, toujours dans le clic).
+    sauvegarder();
     aideWhatsapp();
   });
 
