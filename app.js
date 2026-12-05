@@ -831,50 +831,64 @@ let pdfjsLib = window.pdfjsLib || null;
   });
 
   // Envoi WhatsApp.
-  //  - Téléphone : menu de partage du système, qui propose WhatsApp et y joint directement le PDF.
-  //  - Ordinateur : WhatsApp Web s'ouvre tout de suite (avant toute attente, sinon le navigateur
-  //    bloque la fenêtre) et le PDF est enregistré pour être joint avec le trombone.
-  //    (WhatsApp ne permet pas à un site de joindre lui-même un fichier sur ordinateur.)
+  // Seul le menu de partage du système permet d'ouvrir WhatsApp avec le PDF déjà joint
+  // (téléphone, et ordinateur Windows/macOS avec l'application WhatsApp installée) :
+  // on choisit WhatsApp, puis la discussion, et on envoie.
+  // Sans partage possible : on ouvre l'application WhatsApp (ou WhatsApp Web) et on enregistre
+  // le PDF pour le joindre avec le trombone. Aucun site ne peut joindre le fichier autrement.
   const MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
     || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPad récent
+  const LIEN_APP = MOBILE ? 'https://wa.me/' : 'whatsapp://send';
+  const LIEN_WEB = 'https://web.whatsapp.com/';
 
   boutonWhatsapp.addEventListener('click', async () => {
     if (!dernierFichier || enCours) return;
     etat.classList.remove('alerte');
+    const fichierPdf = new File([dernierFichier], nomSortie, { type: 'application/pdf' });
 
-    if (MOBILE) {
-      const fichierPdf = new File([dernierFichier], nomSortie, { type: 'application/pdf' });
-      let partage = false;
+    let partage = false;
+    try {
+      partage = typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
+        && navigator.canShare({ files: [fichierPdf] });
+    } catch (e) { partage = false; }
+
+    if (partage) {
       try {
-        partage = typeof navigator.canShare === 'function' && navigator.canShare({ files: [fichierPdf] });
-      } catch (e) { partage = false; }
-      if (partage) {
-        try {
-          await navigator.share({ files: [fichierPdf] });
-          return;
-        } catch (e) {
-          if (e && e.name === 'AbortError') return; // menu de partage fermé
-        }
+        etat.textContent = 'Choisissez WhatsApp, puis la discussion, et envoyez.';
+        await navigator.share({ files: [fichierPdf] });
+        etat.textContent = '';
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') { etat.textContent = ''; return; } // menu fermé
+        // Partage refusé : le clic n'est plus « frais », le navigateur bloquerait une fenêtre.
+        await sauvegarder();
+        aideWhatsapp();
+        return;
       }
-    } else {
-      window.open('https://web.whatsapp.com/', '_blank', 'noopener,noreferrer');
     }
 
+    // Pas de partage de fichiers : WhatsApp s'ouvre tout de suite (encore dans le clic).
+    if (MOBILE) window.open(LIEN_APP, '_blank', 'noopener,noreferrer');
+    else location.href = LIEN_APP; // application WhatsApp de l'ordinateur
     await sauvegarder();
     aideWhatsapp();
   });
 
-  // Message d'aide + lien cliquable vers WhatsApp (toujours accepté par le navigateur).
+  // Message d'aide + liens cliquables vers WhatsApp (toujours acceptés par le navigateur).
   function aideWhatsapp() {
     etat.classList.remove('alerte');
-    const lien = document.createElement('a');
-    lien.href = MOBILE ? 'https://wa.me/' : 'https://web.whatsapp.com/';
-    lien.target = '_blank';
-    lien.rel = 'noopener noreferrer';
-    lien.textContent = 'Ouvrir WhatsApp';
+    const lien = (href, texte) => {
+      const a = document.createElement('a');
+      a.href = href;
+      if (href.startsWith('https:')) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+      a.textContent = texte;
+      return a;
+    };
+    const liens = [lien(LIEN_APP, 'Ouvrir WhatsApp')];
+    if (!MOBILE) liens.push(document.createTextNode(' · '), lien(LIEN_WEB, 'WhatsApp Web'));
     etat.replaceChildren(
-      document.createTextNode('Le document « ' + nomSortie + ' » est enregistré dans vos téléchargements. Dans WhatsApp, ouvrez la discussion, cliquez sur le trombone, puis « Document », et choisissez-le. '),
-      lien
+      document.createTextNode('Le document « ' + nomSortie + ' » est enregistré dans vos téléchargements. Dans la discussion WhatsApp, cliquez sur le trombone, puis « Document », et choisissez-le. '),
+      ...liens
     );
   }
 
