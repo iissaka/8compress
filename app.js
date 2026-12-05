@@ -864,7 +864,7 @@ let pdfjsLib = window.pdfjsLib || null;
       document.body.classList.remove('actif');
       ajout.classList.remove('hidden');
       etat.classList.add('alerte');
-      etat.textContent = 'Ce document n\'a pas pu être allégé. Essayez avec un autre PDF.';
+      etat.textContent = 'Ce document n\'a pas pu être allégé. Essayez avec un autre fichier.';
     } finally {
       enCours = false;
       barreWrap.classList.add('hidden');

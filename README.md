@@ -1,4 +1,4 @@
-# 8 — Compresseur PDF et photos
+# 8 — Compressez et envoyez vos fichiers
 
 Compressez vos PDF et vos photos directement dans le navigateur, puis envoyez-les sur WhatsApp avec peu de mégas.
 **Aucun fichier n'est envoyé sur un serveur** : tout se passe sur l'appareil de l'utilisateur.
