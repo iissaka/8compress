@@ -1,0 +1,8 @@
+# Fichiers locaux
+.vscode/
+.claude/
+*.log
+Thumbs.db
+.DS_Store
+# Documents de test : jamais dans le dépôt
+*.pdf
