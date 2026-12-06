@@ -52,17 +52,117 @@ function estDocument(img) {
 
 const SEUIL_ENCRE = 115; // en dessous (et sans couleur marquée) : le pixel est de l'encre (les cases grisées restent du fond)
 
+// Grandes zones sombres (bande de couleur foncée, aplat, photo sombre) : elles restent dans le fond,
+// avec leurs vraies couleurs, au lieu d'être repeintes en noir comme le texte.
+// 1. Graines : cases au centre d'un carré de (2r+1) cases entièrement sombres (érosion de « plein0 »). Une lettre,
+//    même grasse, ou un carré de QR code est plus petit que ce carré.
+// 2. Toute la forme sombre (« enc ») reliée à une graine en fait partie, y compris ses bords fins
+//    (sinon il resterait un liseré noir le long de la zone).
+function zonesPleines(plein0, enc, W, H, r) {
+  const n = W * H, tmp = new Uint8Array(n), plein = new Uint8Array(n);
+  const k = 2 * r + 1;
+  if (W < k || H < k) return plein;
+  // Érosion horizontale puis verticale (fenêtre glissante : compte des pixels sombres).
+  for (let y = 0; y < H; y++) {
+    const o = y * W; let c = 0;
+    for (let x = 0; x < W; x++) {
+      c += plein0[o + x];
+      if (x >= k) c -= plein0[o + x - k];
+      if (x >= k - 1 && c === k) tmp[o + x - r] = 1;
+    }
+  }
+  let pile = new Int32Array(1 << 16), haut = 0; // grandit si besoin (économise la mémoire)
+  const empiler = p => {
+    if (haut === pile.length) { const plus = new Int32Array(pile.length * 2); plus.set(pile); pile = plus; }
+    pile[haut++] = p;
+  };
+  for (let x = 0; x < W; x++) {
+    let c = 0;
+    for (let y = 0; y < H; y++) {
+      c += tmp[y * W + x];
+      if (y >= k) c -= tmp[(y - k) * W + x];
+      if (y >= k - 1 && c === k) { const p = (y - r) * W + x; plein[p] = 1; empiler(p); }
+    }
+  }
+  // Remplissage : toute la forme sombre reliée aux graines (voisins directs et diagonaux).
+  while (haut) {
+    const p = pile[--haut], x = p % W, y = (p - x) / W;
+    for (let dy = -1; dy <= 1; dy++) {
+      const yy = y + dy;
+      if (yy < 0 || yy >= H) continue;
+      for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx;
+        if (xx < 0 || xx >= W) continue;
+        const q = yy * W + xx;
+        if (enc[q] && !plein[q]) { plein[q] = 1; empiler(q); }
+      }
+    }
+  }
+  return plein;
+}
+
+// Pixels situés à moins de r px (carré) d'un pixel marqué dans « src ».
+function proches(src, W, H, r) {
+  const n = W * H, tmp = new Uint8Array(n), out = new Uint8Array(n), k = 2 * r + 1;
+  for (let y = 0; y < H; y++) {
+    const o = y * W; let c = 0;
+    for (let x = 0; x < W + r; x++) {
+      if (x < W) c += src[o + x];
+      if (x - k >= 0) c -= src[o + x - k];
+      if (x - r >= 0 && x - r < W && c > 0) tmp[o + x - r] = 1;
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let c = 0;
+    for (let y = 0; y < H + r; y++) {
+      if (y < H) c += tmp[y * W + x];
+      if (y - k >= 0) c -= tmp[(y - k) * W + x];
+      if (y - r >= 0 && y - r < H && c > 0) out[(y - r) * W + x] = 1;
+    }
+  }
+  return out;
+}
+
 // Sépare l'encre (masque 1 bit, pleine résolution) du fond (l'encre y est effacée en blanc).
 function separer(img, seuil = SEUIL_ENCRE) {
   const W = img.width, H = img.height, d = img.data;
   const parLigne = (W + 7) >> 3;
   const masque = new Uint8Array(parLigne * H).fill(0xff); // 1 = fond, 0 = encre (peinte)
+  const estEncre = i => {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    return ((r * 77 + g * 150 + b * 29) >> 8) < seuil && Math.max(r, g, b) - Math.min(r, g, b) < 60;
+  };
+  // Zones repérées sur une grille de cases de F×F px (mémoire divisée par F², précision suffisante
+  // pour des zones de plusieurs dizaines de pixels).
+  const F = W >= 800 ? 4 : W >= 400 ? 2 : 1;
+  const GW = Math.ceil(W / F), GH = Math.ceil(H / F), G = GW * GH;
+  const pleine = new Uint8Array(G), touche = new Uint8Array(G), papier = new Uint8Array(G);
+  const compte = new Uint16Array(G), aires = new Uint16Array(G);
   for (let y = 0; y < H; y++) {
-    let i = y * W * 4;
-    const ligne = y * parLigne;
-    for (let x = 0; x < W; x++, i += 4) {
-      const r = d[i], g = d[i + 1], b = d[i + 2];
-      if (((r * 77 + g * 150 + b * 29) >> 8) < seuil && Math.max(r, g, b) - Math.min(r, g, b) < 60) {
+    const gy = ((y / F) | 0) * GW;
+    for (let x = 0, i = y * W * 4; x < W; x++, i += 4) {
+      const c = gy + ((x / F) | 0);
+      aires[c]++;
+      if (estEncre(i)) { compte[c]++; touche[c] = 1; }
+      else {
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        if (((r * 77 + g * 150 + b * 29) >> 8) > 170 && Math.max(r, g, b) - Math.min(r, g, b) < 60) papier[c] = 1; // papier clair et neutre
+      }
+    }
+  }
+  for (let c = 0; c < G; c++) pleine[c] = compte[c] === aires[c] ? 1 : 0;
+  // Rayon ≈ 3 % de la largeur (≈ 38 px sur une page de 1300 px) : bien plus que l'épaisseur d'un texte gras
+  // ou d'un carré de QR code.
+  const rayon = Math.max(6, Math.round(W * 0.03));
+  const plein = zonesPleines(pleine, touche, GW, GH, Math.max(1, Math.round(rayon / F)));
+  // L'encre est posée sur du papier : un trait sombre au milieu d'une zone colorée (jointure entre
+  // deux formes, ombre) n'est pas du texte et reste dans le fond.
+  const surPapier = proches(papier, GW, GH, Math.max(1, Math.round(rayon * 0.75 / F)));
+  for (let y = 0; y < H; y++) {
+    const ligne = y * parLigne, gy = ((y / F) | 0) * GW;
+    for (let x = 0, i = y * W * 4; x < W; x++, i += 4) {
+      const c = gy + ((x / F) | 0);
+      if (!plein[c] && surPapier[c] && estEncre(i)) {
         masque[ligne + (x >> 3)] &= ~(0x80 >> (x & 7));
         d[i] = d[i + 1] = d[i + 2] = 255;
       }

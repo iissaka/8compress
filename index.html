@@ -12,7 +12,8 @@
 <meta name="referrer" content="no-referrer">
 <title>8compress — Compressez et envoyez vos fichiers</title>
 <meta name="description" content="8compress : compressez vos documents et vos photos directement dans votre navigateur et envoyez-les sur WhatsApp avec peu de mégas. Vos documents ne quittent jamais votre appareil.">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%23f25d5b'/><path d='M20 14h17l9 9v27H20z' fill='%23fff'/><path d='M37 14v9h9' fill='%23f4c66f'/><path d='M26 38l6 6 6-6M32 28v16' stroke='%23a9254e' stroke-width='4' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>">
+<link rel="icon" type="image/png" href="./icones/favicon-64.png">
+<link rel="apple-touch-icon" href="./icones/apple-touch-icon.png">
 <script src="./vendor/jspdf.umd.min.js"></script>
 <script src="./vendor/pdf-lib.min.js"></script>
 <script src="./vendor/pako.min.js"></script>
@@ -185,7 +186,9 @@
   /* ---------- États de la carte ---------- */
   .pret { display: none; }
   body.actif .intro { display: none; }                 /* le texte d'accueil laisse la place */
-  body.actif .illu .fleche-or { animation: tourne 1.4s linear infinite; transform-origin: 60px 52px; }
+  .illu.logo { object-fit: contain; }
+  body.actif .illu.logo { animation: respire 1.6s ease-in-out infinite; }
+  @keyframes respire { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.07); } }
   @keyframes tourne { to { transform: rotate(360deg); } }
   body.fini .illu { display: none; }
   body.fini .pret { display: grid; justify-items: center; text-align: center; gap: 4px; }
@@ -245,6 +248,7 @@
   .modes input:focus-visible + span { outline: 3px solid var(--anneau); outline-offset: 2px; }
   .modes small { color: var(--discret); font-size: .8125rem; font-weight: 500; font-variant-numeric: tabular-nums; }
   .modes small:empty { display: none; }
+  .modes .nom-mode { font-weight: inherit; }
   .modes .badge {
     position: absolute; top: -10px; left: 50%; transform: translateX(-50%); padding: 1px 9px; border-radius: 999px;
     background: linear-gradient(90deg, var(--or-a), var(--or-b)); color: #4a2a0a;
@@ -436,7 +440,7 @@
 <header class="haut">
   <span class="pastille-haut">
     <svg class="i check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
-    <span class="long">Jusqu'à 90% plus léger</span><span class="court">−80 %</span>
+    <span class="long">Jusqu'à 90% plus léger</span><span class="court">−90 %</span>
   </span>
   <span class="pastille-haut">
     <span class="long">Téléchargement instantané</span><span class="court">Instantané</span>
@@ -446,30 +450,7 @@
 
 <div class="scene">
   <main class="outil">
-    <svg class="illu" viewBox="0 0 120 110" aria-hidden="true">
-      <defs>
-        <linearGradient id="couche1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbe3d3"/><stop offset="1" stop-color="#f3c6b4"/></linearGradient>
-        <linearGradient id="couche2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f9dbe2"/><stop offset="1" stop-color="#eebfcc"/></linearGradient>
-        <linearGradient id="couche3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ece4ec"/></linearGradient>
-        <linearGradient id="or" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3c873"/><stop offset="1" stop-color="#d9913f"/></linearGradient>
-      </defs>
-      <!-- boucle dorée (derrière les couches) -->
-      <g class="fleche-or">
-      <path d="M66 34 C 62 8, 104 2, 106 30 C 108 56, 98 82, 80 98" fill="none" stroke="url(#or)" stroke-width="3.4" stroke-linecap="round"/>
-      <path d="M78 89 L79 99 L89 98" fill="none" stroke="url(#or)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
-      </g>
-      <!-- trois couches empilées -->
-      <g transform="translate(0,22)">
-        <path d="M18 48 L60 66 L102 48 L102 53 L60 71 L18 53 Z" fill="#e4b9c6"/>
-        <path d="M60 30 L102 48 L60 66 L18 48 Z" fill="url(#couche2)"/>
-      </g>
-      <g transform="translate(0,11)">
-        <path d="M18 48 L60 66 L102 48 L102 53 L60 71 L18 53 Z" fill="#eec0ab"/>
-        <path d="M60 30 L102 48 L60 66 L18 48 Z" fill="url(#couche1)"/>
-      </g>
-      <path d="M18 48 L60 66 L102 48 L102 53 L60 71 L18 53 Z" fill="#e3d6e0"/>
-      <path d="M60 30 L102 48 L60 66 L18 48 Z" fill="url(#couche3)" stroke="#ece2ea" stroke-width=".8"/>
-    </svg>
+    <img class="illu logo" src="./icones/logo-8.png" width="288" height="288" alt="8compress">
 
     <section class="intro">
       <h1>Envoyez vos documents sur WhatsApp avec <em>peu de mégas</em>, quelle que soit leur taille.</h1>
@@ -490,7 +471,7 @@
       <span class="pret-ico" aria-hidden="true">
         <svg class="i" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
       </span>
-      <h2>Votre document est prêt</h2>
+      <h2 id="pretTitre">Votre document est prêt</h2>
       <p>Choisissez la qualité, puis envoyez-le.</p>
     </header>
 
@@ -513,9 +494,9 @@
     <fieldset class="modes hidden" id="modes">
       <legend>Choisissez la qualité</legend>
       <div class="choix">
-        <label><input type="radio" name="mode" value="nette" checked><span>Haute qualité<small></small></span></label>
-        <label><input type="radio" name="mode" value="equilibre"><span>Standard<small></small></span></label>
-        <label><input type="radio" name="mode" value="maximale"><span>Économie max<small></small></span></label>
+        <label><input type="radio" name="mode" value="nette" checked><span><b class="nom-mode">Haute qualité</b><small></small></span></label>
+        <label><input type="radio" name="mode" value="equilibre"><span><b class="nom-mode">Standard</b><small></small></span></label>
+        <label><input type="radio" name="mode" value="maximale"><span><b class="nom-mode">Économie max</b><small></small></span></label>
       </div>
     </fieldset>
 

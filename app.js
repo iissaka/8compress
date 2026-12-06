@@ -109,32 +109,95 @@ let pdfjsLib = window.pdfjsLib || null;
     return f instanceof PDFLib.PDFName ? f.asString().replace('/', '') : null;
   }
 
-  // Nombre de composantes de couleur, ou 0 si l'espace colorimétrique n'est pas pris en charge.
-  function composantes(dict, ctx) {
-    const cs = ctx.lookup(dict.get(N('ColorSpace')));
-    if (cs instanceof PDFLib.PDFName) {
-      const nom = cs.asString();
-      return nom === '/DeviceRGB' ? 3 : nom === '/DeviceGray' ? 1 : 0;
-    }
-    if (cs instanceof PDFLib.PDFArray && cs.size() === 2 && ctx.lookup(cs.get(0)) === N('ICCBased')) {
-      const icc = ctx.lookup(cs.get(1));
-      const n = icc && icc.dict ? ctx.lookup(icc.dict.get(N('N'))) : null;
-      const v = n ? n.asNumber() : 0;
-      return v === 3 || v === 1 ? v : 0;
-    }
-    return 0;
+  // ---------- Décodeur d'images universel ----------
+  // Lit les pixels des images d'un PDF quel que soit le logiciel qui l'a produit :
+  //   filtres     : FlateDecode, LZWDecode, RunLengthDecode (+ prédicteurs PNG et TIFF), DCTDecode (JPEG),
+  //                 éventuellement enchaînés ([/FlateDecode /DCTDecode]…)
+  //   couleurs    : DeviceGray/RGB/CMYK, ICCBased, CalGray, CalRGB, Indexed (palette)
+  //   profondeurs : 1, 2, 4, 8 et 16 bits par composante
+  // Formats non lisibles par le navigateur (JPEG 2000, JBIG2, CCITT : ces deux derniers sont du noir et
+  // blanc déjà très compact) : l'image est gardée telle quelle.
+  const num = (v, defaut) => (v && typeof v.asNumber === 'function' ? v.asNumber() : defaut);
+
+  function listeFiltres(dict, ctx) {
+    const f = ctx.lookup(dict.get(N('Filter')));
+    const p = ctx.lookup(dict.get(N('DecodeParms')));
+    const noms = f instanceof PDFLib.PDFName ? [f] : f instanceof PDFLib.PDFArray ? f.asArray().map(x => ctx.lookup(x)) : [];
+    const parms = p instanceof PDFLib.PDFArray ? p.asArray().map(x => ctx.lookup(x)) : [p];
+    const ABREGES = { Fl: 'FlateDecode', LZW: 'LZWDecode', RL: 'RunLengthDecode', DCT: 'DCTDecode' };
+    return noms.map((n, i) => {
+      const nom = n instanceof PDFLib.PDFName ? n.asString().slice(1) : '?';
+      const pa = parms[i];
+      return { nom: ABREGES[nom] || nom, parms: pa instanceof PDFLib.PDFDict ? pa : null };
+    });
   }
 
-  // Annule le prédicteur PNG (Predictor >= 10) d'une image FlateDecode.
-  function sansPredicteur(data, largeur, hauteur, bpp, parms, ctx) {
-    const p = parms ? ctx.lookup(parms.get(N('Predictor'))) : null;
-    const pred = p ? p.asNumber() : 1;
+  // LZW (vieux PDF) : dictionnaire en tableaux (préfixe + dernier octet), sortie dans un tampon qui grandit.
+  function decoderLzw(data, changementTot) {
+    const prefixe = new Int32Array(4096), octet = new Uint8Array(4096), long = new Uint16Array(4096);
+    for (let i = 0; i < 256; i++) { prefixe[i] = -1; octet[i] = i; long[i] = 1; }
+    let sortie = new Uint8Array(Math.max(1024, data.length * 3)), n = 0;
+    let suivant = 258, taille = 9, tampon = 0, bits = 0, prec = -1;
+    const ecrire = code => {
+      const l = long[code];
+      if (n + l > sortie.length) { const plus = new Uint8Array(Math.max(sortie.length * 2, n + l)); plus.set(sortie.subarray(0, n)); sortie = plus; }
+      for (let k = l - 1, c = code; k >= 0; k--, c = prefixe[c]) sortie[n + k] = octet[c];
+      n += l;
+    };
+    const premier = code => { while (prefixe[code] >= 0) code = prefixe[code]; return octet[code]; };
+    for (let i = 0; i < data.length; i++) {
+      tampon = ((tampon << 8) | data[i]) & 0xffffff; bits += 8;
+      while (bits >= taille) {
+        const code = (tampon >>> (bits - taille)) & ((1 << taille) - 1);
+        bits -= taille;
+        if (code === 256) { suivant = 258; taille = 9; prec = -1; continue; }
+        if (code === 257) return sortie.subarray(0, n);
+        if (prec < 0) { if (code > 255) throw new Error('LZW'); ecrire(code); prec = code; continue; }
+        if (code < suivant) {
+          ecrire(code);
+          if (suivant < 4096) { prefixe[suivant] = prec; octet[suivant] = premier(code); long[suivant] = long[prec] + 1; suivant++; }
+        } else if (code === suivant && suivant < 4096) {
+          // Code pas encore connu (cas « KwKwK ») : c'est le précédent suivi de son premier octet.
+          prefixe[suivant] = prec; octet[suivant] = premier(prec); long[suivant] = long[prec] + 1; suivant++;
+          ecrire(code);
+        } else throw new Error('LZW');
+        prec = code;
+        const lim = suivant + changementTot;
+        taille = lim >= 2048 ? 12 : lim >= 1024 ? 11 : lim >= 512 ? 10 : 9;
+      }
+    }
+    return sortie.subarray(0, n);
+  }
+
+  function decoderRunLength(data) {
+    const sortie = [];
+    for (let i = 0; i < data.length;) {
+      const n = data[i++];
+      if (n === 128) break;
+      if (n < 128) { for (let k = 0; k <= n && i < data.length; k++) sortie.push(data[i++]); }
+      else { const v = data[i++]; for (let k = 0; k < 257 - n; k++) sortie.push(v); }
+    }
+    return Uint8Array.from(sortie);
+  }
+
+  // Annule le prédicteur (PNG : Predictor >= 10 ; TIFF : Predictor 2, 8 bits).
+  function sansPredicteur(data, parms) {
+    const pred = num(parms && parms.get(N('Predictor')), 1);
     if (pred === 1) return data;
-    if (pred < 10) throw new Error('prédicteur TIFF non pris en charge');
-    const ligne = largeur * bpp;
-    const sortie = new Uint8Array(ligne * hauteur);
+    const couleurs = num(parms.get(N('Colors')), 1), bpcP = num(parms.get(N('BitsPerComponent')), 8);
+    const colonnes = num(parms.get(N('Columns')), 1);
+    const ligne = Math.ceil(colonnes * couleurs * bpcP / 8), bpp = Math.max(1, Math.ceil(couleurs * bpcP / 8));
+    if (pred === 2) {
+      if (bpcP !== 8) throw new Error('prédicteur TIFF');
+      const sortie = data.slice();
+      for (let o = 0; o + ligne <= sortie.length; o += ligne) for (let i = bpp; i < ligne; i++) sortie[o + i] = (sortie[o + i] + sortie[o + i - bpp]) & 255;
+      return sortie;
+    }
+    if (pred < 10) throw new Error('prédicteur');
+    const lignes = Math.floor(data.length / (ligne + 1));
+    const sortie = new Uint8Array(ligne * lignes);
     let prec = new Uint8Array(ligne);
-    for (let y = 0; y < hauteur; y++) {
+    for (let y = 0; y < lignes; y++) {
       const t = data[y * (ligne + 1)];
       const src = data.subarray(y * (ligne + 1) + 1, (y + 1) * (ligne + 1));
       const cur = sortie.subarray(y * ligne, (y + 1) * ligne);
@@ -150,6 +213,125 @@ let pdfjsLib = window.pdfjsLib || null;
       prec = cur;
     }
     return sortie;
+  }
+
+  async function appliquerFiltre(data, f) {
+    if (f.nom === 'FlateDecode') return sansPredicteur(await inflerZlib(data), f.parms);
+    if (f.nom === 'LZWDecode') return sansPredicteur(decoderLzw(data, num(f.parms && f.parms.get(N('EarlyChange')), 1)), f.parms);
+    if (f.nom === 'RunLengthDecode') return decoderRunLength(data);
+    if (f.nom === 'ASCII85Decode' || f.nom === 'A85') return decoderAscii85(data);
+    if (f.nom === 'ASCIIHexDecode' || f.nom === 'AHx') return decoderAsciiHex(data);
+    throw new Error('filtre ' + f.nom);
+  }
+
+  // Espace de couleur : { n: 1 | 3 | 4 } ou { indexe: true, base, hival, table }, ou null si non pris en charge.
+  async function espaceCouleur(cs, ctx) {
+    cs = ctx.lookup(cs);
+    if (cs instanceof PDFLib.PDFName) {
+      const nom = cs.asString();
+      return nom === '/DeviceGray' || nom === '/G' ? { n: 1 } : nom === '/DeviceRGB' || nom === '/RGB' ? { n: 3 }
+        : nom === '/DeviceCMYK' || nom === '/CMYK' ? { n: 4 } : null;
+    }
+    if (!(cs instanceof PDFLib.PDFArray) || cs.size() < 1) return null;
+    const type = ctx.lookup(cs.get(0));
+    const t = type instanceof PDFLib.PDFName ? type.asString() : '';
+    if (t === '/ICCBased') {
+      const icc = ctx.lookup(cs.get(1));
+      const n = icc && icc.dict ? num(ctx.lookup(icc.dict.get(N('N'))), 0) : 0;
+      return n === 1 || n === 3 || n === 4 ? { n } : null;
+    }
+    if (t === '/CalGray') return { n: 1 };
+    if (t === '/CalRGB') return { n: 3 };
+    if ((t === '/Indexed' || t === '/I') && cs.size() === 4) {
+      const base = await espaceCouleur(cs.get(1), ctx);
+      if (!base || base.indexe) return null;
+      const hival = num(ctx.lookup(cs.get(2)), -1);
+      const l = ctx.lookup(cs.get(3));
+      let table = null;
+      if (l instanceof PDFLib.PDFHexString || l instanceof PDFLib.PDFString) table = l.asBytes();
+      else if (l && l.contents) {
+        table = l.contents;
+        for (const f of listeFiltres(l.dict, ctx)) table = await appliquerFiltre(table, f);
+      }
+      if (!table || hival < 0 || table.length < (hival + 1) * base.n) return null;
+      return { indexe: true, base, hival, table };
+    }
+    return null;
+  }
+
+  // CMJN → RVB : même approximation que PDF.js (encre d'imprimerie standard), valeurs de 0 à 255.
+  function cmjnVersRvb(c8, m8, j8, k8) {
+    const c = c8 / 255, m = m8 / 255, y = j8 / 255, k = k8 / 255;
+    return [
+      255 + c * (-4.387332384609988 * c + 54.48615194189176 * m + 18.82290502165302 * y + 212.25662451639585 * k - 285.2331026137004)
+          + m * (1.7149763477362134 * m - 5.6096736904047315 * y - 17.873870861415444 * k - 5.497006427196366)
+          + y * (-2.5217340131683033 * y - 21.248923337353073 * k + 17.5119270841813) + k * (-21.86122147463605 * k - 189.48180835922747),
+      255 + c * (8.841041422036149 * c + 60.118027045597366 * m + 6.871425592049007 * y + 31.159100130055922 * k - 79.2970844816548)
+          + m * (-15.310361306967817 * m + 17.575251261109482 * y + 131.35250912493976 * k - 190.9453302588951)
+          + y * (4.444339102852739 * y + 9.8632861493405 * k - 24.86741582555878) + k * (-20.737325471181034 * k - 187.80453709719578),
+      255 + c * (0.8842522430003296 * c + 8.078677503112928 * m + 30.89978309703729 * y - 0.23883238689178934 * k - 14.183576799673286)
+          + m * (10.49593273432072 * m + 63.02378494754052 * y + 50.606957656360734 * k - 112.23884253719248)
+          + y * (0.03296041114873217 * y + 115.60384449646641 * k - 193.58209356861505) + k * (-22.33816807309886 * k - 180.12613974708367),
+    ];
+  }
+
+  // Renvoie { jpeg } (JPEG que le navigateur sait lire), { pixels, comps: 1 | 3 } (8 bits), ou null.
+  async function decoderImage(obj, ctx) {
+    const dict = obj.dict;
+    if (dict.get(N('ImageMask'))) return null;                         // masque 1 bit : déjà minimal
+    if (ctx.lookup(dict.get(N('Mask'))) instanceof PDFLib.PDFArray) return null; // transparence par couleur : gardée
+    if (dict.get(N('Decode'))) return null;                            // couleurs inversées : rare, gardée
+    const W = num(ctx.lookup(dict.get(N('Width'))), 0), H = num(ctx.lookup(dict.get(N('Height'))), 0);
+    if (W < 1 || H < 1) return null;
+    const bpc = num(ctx.lookup(dict.get(N('BitsPerComponent'))), 8);
+    const cs = await espaceCouleur(dict.get(N('ColorSpace')), ctx);
+    if (!cs) return null;
+    const filtres = listeFiltres(dict, ctx);
+    let data = obj.contents;
+    const dernier = filtres.length ? filtres[filtres.length - 1].nom : null;
+    for (const f of dernier === 'DCTDecode' ? filtres.slice(0, -1) : filtres) data = await appliquerFiltre(data, f);
+
+    if (dernier === 'DCTDecode') {
+      if (cs.indexe) return null;
+      // JPEG CMJN : le navigateur et les lecteurs PDF n'interprètent pas ses couleurs de la même façon
+      // (inversion « Adobe »). Gardé tel quel, pour ne jamais changer les couleurs.
+      if (cs.n === 4) return null;
+      return { jpeg: data };
+    }
+
+    const comps = cs.indexe ? 1 : cs.n;
+    if (![1, 2, 4, 8, 16].includes(bpc)) return null;
+    if (bpc === 1 && !cs.indexe && comps === 1) return null; // noir et blanc 1 bit : déjà net et compact
+    const ligne = Math.ceil(W * comps * bpc / 8);
+    if (data.length < ligne * H) return null;
+    const max = (1 << Math.min(bpc, 8)) - 1;
+    // Lecture d'un échantillon (composante) d'une ligne.
+    const lire = bpc === 8 ? (o, i) => data[o + i]
+      : bpc === 16 ? (o, i) => data[o + 2 * i]
+      : (o, i) => { const bit = i * bpc; return (data[o + (bit >> 3)] >> (8 - bpc - (bit & 7))) & max; };
+    const echelle = bpc < 8 && !cs.indexe ? 255 / max : 1;
+
+    const sortieN = cs.indexe ? (cs.base.n === 1 ? 1 : 3) : (comps === 1 ? 1 : 3);
+    const pixels = new Uint8ClampedArray(W * H * sortieN); // borné à 0–255 (conversions CMJN, échelles)
+    let p = 0;
+    for (let y = 0; y < H; y++) {
+      const o = y * ligne;
+      for (let x = 0; x < W; x++) {
+        if (cs.indexe) {
+          const idx = Math.min(cs.hival, lire(o, x)), b = cs.base.n, t = cs.table, k = idx * b;
+          if (b === 1) pixels[p++] = t[k];
+          else if (b === 3) { pixels[p++] = t[k]; pixels[p++] = t[k + 1]; pixels[p++] = t[k + 2]; }
+          else { const v = cmjnVersRvb(t[k], t[k + 1], t[k + 2], t[k + 3]); pixels[p++] = v[0]; pixels[p++] = v[1]; pixels[p++] = v[2]; }
+        } else if (comps === 1) pixels[p++] = lire(o, x) * echelle;
+        else if (comps === 3) { const i = x * 3; pixels[p++] = lire(o, i) * echelle; pixels[p++] = lire(o, i + 1) * echelle; pixels[p++] = lire(o, i + 2) * echelle; }
+        else {
+          const i = x * 4;
+          const v = cmjnVersRvb(lire(o, i) * echelle, lire(o, i + 1) * echelle, lire(o, i + 2) * echelle, lire(o, i + 3) * echelle);
+          pixels[p++] = v[0]; pixels[p++] = v[1]; pixels[p++] = v[2];
+        }
+      }
+    }
+    return { pixels, comps: sortieN };
   }
 
   function bitmapDepuisPixels(pixels, largeur, hauteur, comps) {
@@ -213,6 +395,165 @@ let pdfjsLib = window.pdfjsLib || null;
     for (const [ref] of ctx.enumerateIndirectObjects()) if (!vus.has(ref.toString())) ctx.delete(ref);
   }
 
+  // ---------- Encodages texte (ASCII85, ASCIIHex) ----------
+  // Certains logiciels écrivent les flux binaires sous forme de texte (≈ +25 % de poids), souvent
+  // devant un autre filtre : [/ASCII85Decode /FlateDecode]. On retire cette couche (sans perte) :
+  // le flux redevient binaire, et ses images peuvent ensuite être compressées normalement.
+  function decoderAscii85(s) {
+    // « z » vaut 4 octets à lui seul : la taille finale n'est connue qu'à la fin, le tampon grandit si besoin.
+    let out = new Uint8Array(Math.ceil(s.length * 4 / 5) + 8);
+    let n = 0, tuple = 0, compte = 0, i = 0;
+    const place = k => {
+      if (n + k <= out.length) return;
+      const plus = new Uint8Array(Math.max(out.length * 2, n + k));
+      plus.set(out.subarray(0, n));
+      out = plus;
+    };
+    if (s[0] === 0x3c && s[1] === 0x7e) i = 2; // « <~ » facultatif
+    for (; i < s.length; i++) {
+      const c = s[i];
+      if (c === 0x7e) break;          // « ~> » : fin
+      if (c <= 0x20) continue;        // espaces et retours à la ligne
+      if (c === 0x7a && compte === 0) { place(4); n += 4; continue; } // « z » : quatre zéros
+      if (c < 0x21 || c > 0x75) throw new Error('ASCII85');
+      tuple = tuple * 85 + (c - 33);
+      if (++compte === 5) {
+        place(4);
+        out[n++] = tuple >>> 24 & 255; out[n++] = tuple >>> 16 & 255; out[n++] = tuple >>> 8 & 255; out[n++] = tuple & 255;
+        tuple = 0; compte = 0;
+      }
+    }
+    if (compte === 1) throw new Error('ASCII85');
+    if (compte) {
+      for (let k = compte; k < 5; k++) tuple = tuple * 85 + 84;
+      place(4);
+      for (let k = 0; k < compte - 1; k++) out[n++] = (tuple >>> (24 - 8 * k)) & 255;
+    }
+    return out.subarray(0, n);
+  }
+  function decoderAsciiHex(s) {
+    const out = new Uint8Array(Math.ceil(s.length / 2) + 1);
+    let n = 0, haut = -1;
+    for (const c of s) {
+      if (c === 0x3e) break; // « > » : fin
+      const v = c >= 0x30 && c <= 0x39 ? c - 48 : c >= 0x41 && c <= 0x46 ? c - 55 : c >= 0x61 && c <= 0x66 ? c - 87 : -1;
+      if (v < 0) { if (c <= 0x20) continue; throw new Error('ASCIIHex'); }
+      if (haut < 0) haut = v; else { out[n++] = haut * 16 + v; haut = -1; }
+    }
+    if (haut >= 0) out[n++] = haut * 16;
+    return out.subarray(0, n);
+  }
+  function retirerEncodagesTexte(ctx) {
+    const { PDFRawStream, PDFArray, PDFName, PDFNumber } = PDFLib;
+    const DECODEURS = { '/ASCII85Decode': decoderAscii85, '/A85': decoderAscii85, '/ASCIIHexDecode': decoderAsciiHex, '/AHx': decoderAsciiHex };
+    for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFRawStream)) continue;
+      const f = ctx.lookup(obj.dict.get(N('Filter')));
+      const filtres = f instanceof PDFName ? [f] : f instanceof PDFArray ? f.asArray().map(x => ctx.lookup(x)) : [];
+      if (!filtres.length || !(filtres[0] instanceof PDFName) || !DECODEURS[filtres[0].asString()]) continue;
+      const p = ctx.lookup(obj.dict.get(N('DecodeParms')));
+      const parms = p instanceof PDFArray ? p.asArray() : null;
+      let contenu = obj.contents, retires = 0;
+      try {
+        while (retires < filtres.length && filtres[retires] instanceof PDFName && DECODEURS[filtres[retires].asString()]) {
+          contenu = DECODEURS[filtres[retires].asString()](contenu);
+          retires++;
+        }
+      } catch (e) { continue; } // flux mal formé : laissé tel quel
+      const d = obj.dict.clone(ctx);
+      const restants = filtres.slice(retires);
+      if (!restants.length) { d.delete(N('Filter')); d.delete(N('DecodeParms')); }
+      else {
+        d.set(N('Filter'), restants.length === 1 ? restants[0] : ctx.obj(restants));
+        if (parms) {
+          const reste = parms.slice(retires);
+          const utile = reste.some(x => !(ctx.lookup(x) instanceof PDFLib.PDFNull) && ctx.lookup(x) !== undefined);
+          if (!utile) d.delete(N('DecodeParms'));
+          else d.set(N('DecodeParms'), reste.length === 1 ? reste[0] : ctx.obj(reste));
+        }
+      }
+      d.set(N('Length'), PDFNumber.of(contenu.length));
+      ctx.assign(ref, PDFRawStream.of(d, contenu));
+    }
+  }
+
+  // Fusionne les flux identiques (même logo, même fond ou même police répétés sur chaque page) :
+  // une seule copie est gardée, toutes les pages pointent vers elle. Sans perte.
+  function fusionnerDoublons(ctx) {
+    const { PDFRawStream, PDFRef, PDFDict, PDFArray } = PDFLib;
+    const vus = new Map(), remplace = new Map();
+    for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
+      if (!(obj instanceof PDFRawStream) || obj.contents.length < 256) continue;
+      const c = obj.contents;
+      let h = 2166136261; // empreinte FNV-1a
+      for (let i = 0; i < c.length; i++) h = Math.imul(h ^ c[i], 16777619);
+      const cle = c.length + ':' + (h >>> 0) + ':' + obj.dict.toString();
+      const deja = vus.get(cle);
+      if (!deja) { vus.set(cle, [ref, obj]); continue; }
+      const d = deja[1].contents;
+      let identique = true;
+      for (let i = 0; i < c.length; i++) if (c[i] !== d[i]) { identique = false; break; }
+      if (identique) remplace.set(ref.toString(), deja[0]);
+    }
+    if (!remplace.size) return;
+    const corriger = o => {
+      if (o instanceof PDFDict) {
+        for (const [k, v] of o.entries()) {
+          if (v instanceof PDFRef && remplace.has(v.toString())) o.set(k, remplace.get(v.toString()));
+          else corriger(v);
+        }
+      } else if (o instanceof PDFArray) {
+        for (let i = 0; i < o.size(); i++) {
+          const v = o.get(i);
+          if (v instanceof PDFRef && remplace.has(v.toString())) o.set(i, remplace.get(v.toString()));
+          else corriger(v);
+        }
+      } else if (o && o.dict instanceof PDFDict) corriger(o.dict);
+    };
+    for (const [, obj] of ctx.enumerateIndirectObjects()) corriger(obj);
+    corriger(ctx.trailerInfo.Root && ctx.lookup(ctx.trailerInfo.Root));
+  }
+
+  // Retire ce qui ne sert pas à afficher le document : métadonnées XMP, miniatures des pages,
+  // données privées des logiciels d'édition. Le contenu des pages ne change pas.
+  function retirerExtras(doc) {
+    try {
+      doc.catalog.delete(N('Metadata'));
+      doc.catalog.delete(N('PieceInfo'));
+      for (const p of doc.getPages()) {
+        p.node.delete(N('Thumb'));
+        p.node.delete(N('PieceInfo'));
+        p.node.delete(N('Metadata'));
+      }
+    } catch (e) { /* arbre de pages inhabituel : on n'y touche pas */ }
+  }
+
+  // Recompresse sans perte, au niveau maximal, les flux déjà compressés (texte, dessins, polices).
+  // Les images sont traitées à part. Un flux mal formé est laissé tel quel.
+  async function recompresserFlate(ctx) {
+    const { PDFRawStream, PDFNumber } = PDFLib;
+    const aFaire = ctx.enumerateIndirectObjects().filter(([, obj]) =>
+      obj instanceof PDFRawStream && obj.contents.length > 1024 && obj.contents.length < 4 * 1024 * 1024 &&
+      nomFiltre(obj.dict, ctx) === 'FlateDecode' &&
+      ctx.lookup(obj.dict.get(N('Subtype'))) !== N('Image'));
+    await enParallele(aFaire, CONCURRENCE, async ([ref, obj]) => {
+      let brut;
+      try {
+        if (typeof DecompressionStream === 'function') {
+          const flux = new Blob([obj.contents]).stream().pipeThrough(new DecompressionStream('deflate'));
+          brut = new Uint8Array(await new Response(flux).arrayBuffer());
+        } else {
+          brut = pako.inflate(obj.contents);
+        }
+      } catch (e) { return; }
+      const z = pako.deflate(brut, { level: 9 });
+      if (z.length >= obj.contents.length - 16) return;
+      const d = obj.dict.clone(ctx);
+      d.set(N('Length'), PDFNumber.of(z.length));
+      ctx.assign(ref, PDFRawStream.of(d, z));
+    });
+  }
+
   // Compresse sans perte les flux laissés non compressés (texte, dessins, polices).
   async function compresserFluxBruts(ctx) {
     const { PDFRawStream, PDFNumber } = PDFLib;
@@ -230,26 +571,69 @@ let pdfjsLib = window.pdfjsLib || null;
     });
   }
 
+  // Image gardée telle quelle (aucune version JPEG assez légère) : recompressée sans perte,
+  // au niveau maximal, avec un prédicteur PNG quand il aide (choisi ligne par ligne).
+  function predicteurPng(brut, ligne, bpp) {
+    const h = brut.length / ligne, out = new Uint8Array((ligne + 1) * h);
+    const essai = new Uint8Array(ligne);
+    for (let y = 0; y < h; y++) {
+      const cur = brut.subarray(y * ligne, (y + 1) * ligne), prec = y ? brut.subarray((y - 1) * ligne, y * ligne) : null;
+      let meilleur = 0, score = Infinity, meilleurs = null;
+      for (let t = 0; t <= 4; t++) {
+        let somme = 0;
+        for (let i = 0; i < ligne; i++) {
+          const a = i >= bpp ? cur[i - bpp] : 0, b = prec ? prec[i] : 0, c = prec && i >= bpp ? prec[i - bpp] : 0;
+          let pr = 0;
+          if (t === 1) pr = a; else if (t === 2) pr = b; else if (t === 3) pr = (a + b) >> 1;
+          else if (t === 4) { const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c); pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+          const v = (cur[i] - pr) & 255;
+          essai[i] = v; somme += v < 128 ? v : 256 - v;
+        }
+        if (somme < score) { score = somme; meilleur = t; meilleurs = essai.slice(); }
+      }
+      out[y * (ligne + 1)] = meilleur;
+      out.set(meilleurs, y * (ligne + 1) + 1);
+    }
+    return out;
+  }
+  async function imageSansPerte(obj, ctx) {
+    const { PDFRawStream, PDFNumber } = PDFLib;
+    const dict = obj.dict;
+    const filtres = listeFiltres(dict, ctx);
+    if (filtres.length > 1 || (filtres.length === 1 && filtres[0].nom !== 'FlateDecode')) return null;
+    if (obj.contents.length > 30 * 1024 * 1024) return null; // trop long à recompresser
+    let brut;
+    try { brut = filtres.length ? await inflerZlib(obj.contents) : obj.contents; } catch (e) { return null; }
+    const parms = filtres.length ? filtres[0].parms : null;
+    let meilleur = pako.deflate(brut, { level: 9 }), nouveauxParms = null;
+    if (!parms || num(parms.get(N('Predictor')), 1) === 1) {
+      const W = num(ctx.lookup(dict.get(N('Width'))), 0), H = num(ctx.lookup(dict.get(N('Height'))), 0);
+      const bpc = num(ctx.lookup(dict.get(N('BitsPerComponent'))), 8);
+      const cs = dict.get(N('ImageMask')) ? { n: 1 } : await espaceCouleur(dict.get(N('ColorSpace')), ctx);
+      const comps = cs ? (cs.indexe ? 1 : cs.n) : 0;
+      const ligne = Math.ceil(W * comps * bpc / 8);
+      if (comps && bpc === 8 && ligne * H === brut.length && !cs.indexe) {
+        const z = pako.deflate(predicteurPng(brut, ligne, comps), { level: 9 });
+        if (z.length < meilleur.length) { meilleur = z; nouveauxParms = { Predictor: 15, Colors: comps, BitsPerComponent: 8, Columns: W }; }
+      }
+    }
+    if (meilleur.length >= obj.contents.length - 16) return null;
+    const d = dict.clone(ctx);
+    d.set(N('Filter'), N('FlateDecode'));
+    if (nouveauxParms) d.set(N('DecodeParms'), ctx.obj(nouveauxParms));
+    d.set(N('Length'), PDFNumber.of(meilleur.length));
+    return PDFRawStream.of(d, meilleur);
+  }
+
   // Décode une image une fois et produit ses versions JPEG pour chaque qualité.
   async function versionsImage(obj, ctx, cles) {
     const dict = obj.dict;
-    if (dict.get(N('ImageMask')) || dict.get(N('Decode'))) return null;
-    const largeur = ctx.lookup(dict.get(N('Width'))).asNumber();
-    const hauteur = ctx.lookup(dict.get(N('Height'))).asNumber();
-    const comps = composantes(dict, ctx);
-    const filtre = nomFiltre(dict, ctx);
-    const bpc = ctx.lookup(dict.get(N('BitsPerComponent')));
-    if (!comps || (bpc && bpc.asNumber() !== 8)) return null;
-    if (obj.contents.length < 20000) return null; // petites images (logos…) : rien à gagner
-
-    let pixels = null;
-    if (filtre === 'FlateDecode' || filtre === null) {
-      pixels = filtre === null ? obj.contents : await inflerZlib(obj.contents);
-      if (filtre !== null) pixels = sansPredicteur(pixels, largeur, hauteur, comps, ctx.lookup(dict.get(N('DecodeParms'))), ctx);
-      if (pixels.length < largeur * hauteur * comps) return null;
-    } else if (filtre !== 'DCTDecode') {
-      return null; // JBIG2, CCITT, JPX… déjà très compacts ou non décodables ici
-    }
+    if (obj.contents.length < 10000) return null; // petites images (icônes…) : rien à gagner
+    const dec = await decoderImage(obj, ctx);
+    if (!dec) return null;
+    const largeur = num(ctx.lookup(dict.get(N('Width'))), 0);
+    const hauteur = num(ctx.lookup(dict.get(N('Height'))), 0);
+    const pixels = dec.pixels || null, comps = dec.comps || 3;
 
     const cibles = cles.map(cle => {
       const mode = MODES[cle];
@@ -259,7 +643,7 @@ let pdfjsLib = window.pdfjsLib || null;
     const versions = {};
     const g = creerGroupe();
     if (g) {
-      const donnees = pixels ? pixels.slice() : obj.contents.slice(); // copie transférée au worker
+      const donnees = pixels ? pixels.slice() : dec.jpeg.slice(); // copie transférée au worker
       const sorties = await g.executer(
         { mrc: !dict.get(N('SMask')) && !dict.get(N('Mask')), jpeg: pixels ? null : donnees.buffer, pixels: pixels ? donnees.buffer : null, largeur, hauteur, comps, cibles },
         [donnees.buffer]);
@@ -279,7 +663,7 @@ let pdfjsLib = window.pdfjsLib || null;
 
     const bitmap = pixels
       ? await bitmapDepuisPixels(pixels, largeur, hauteur, comps)
-      : await createImageBitmap(new Blob([obj.contents], { type: 'image/jpeg' }));
+      : await createImageBitmap(new Blob([dec.jpeg], { type: 'image/jpeg' }));
     const deja = new Map(); // même taille + même qualité : un seul encodage
     try {
       for (let k = 0; k < cles.length; k++) {
@@ -335,7 +719,11 @@ let pdfjsLib = window.pdfjsLib || null;
     const { PDFDocument, PDFRawStream, ParseSpeeds } = PDFLib;
     const doc = await PDFDocument.load(octets, { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest });
     const ctx = doc.context;
+    retirerEncodagesTexte(ctx);
+    retirerExtras(doc);
+    fusionnerDoublons(ctx);
     retirerObjetsInutiles(ctx);
+    await recompresserFlate(ctx);
     await compresserFluxBruts(ctx);
 
     // Les masques (transparence) doivent rester intacts.
@@ -392,6 +780,13 @@ let pdfjsLib = window.pdfjsLib || null;
         try {
           const v = await versionsImage(obj, ctx, [cle]);
           if (v && v[cle]) nouveaux.push([ref, fluxJpeg(obj, v[cle], ctx, session.ajouts)]);
+          else {
+            // Gardée telle quelle : au moins recompressée sans perte (une seule fois pour les 3 qualités).
+            session.sansPerte = session.sansPerte || new Map();
+            const k = ref.toString();
+            if (!session.sansPerte.has(k)) session.sansPerte.set(k, await imageSansPerte(obj, ctx));
+            if (session.sansPerte.get(k)) nouveaux.push([ref, session.sansPerte.get(k)]);
+          }
           break;
         } catch (e) { /* nouvel essai */ }
       }
@@ -401,11 +796,43 @@ let pdfjsLib = window.pdfjsLib || null;
     for (const [ref, flux] of nouveaux) ctx.assign(ref, flux);
     const sortie = await doc.save({ useObjectStreams: true, addXRefStream: true, objectsPerTick: 5000 });
     progres(1);
-    // Si la version compressée est plus lourde, on garde l'original.
-    const resultat = sortie.length < fichier.size ? new Blob([sortie], { type: 'application/pdf' }) : fichier;
-    // Sans image, les 3 qualités donnent exactement le même fichier.
-    for (const c of images.length ? [cle] : Object.keys(MODES)) session.cache[c] = resultat;
-    return resultat;
+    const resultat = sortie.length < fichier.size ? new Blob([sortie], { type: 'application/pdf' }) : null;
+    if (resultat && sortie.length < fichier.size * GAIN_MIN_PDF) {
+      // Sans image, les 3 qualités donnent exactement le même fichier.
+      for (const c of images.length ? [cle] : Object.keys(MODES)) session.cache[c] = resultat;
+      return resultat;
+    }
+    // Presque rien à gagner sans perte : le fichier doit quand même devenir vraiment plus léger.
+    // Dernier recours : chaque page devient une image (le texte n'est plus sélectionnable).
+    const memePourTous = !images.length; // sans image, les 3 qualités donnent le même fichier sans perte
+    for (const c of memePourTous ? Object.keys(MODES) : [cle]) {
+      if (!session.cache[c]) await secoursImages(session, c, resultat);
+    }
+    return session.cache[cle];
+  }
+  const GAIN_MIN_PDF = 0.97; // moins de 3 % gagnés : on tente aussi la méthode de secours
+
+  // Choisit, pour une qualité, le plus léger entre la version sans perte (« sansPerte », peut être nulle)
+  // et la version où chaque page devient une image. Les pages ne sont dessinées qu'une fois.
+  async function secoursImages(session, cle, sansPerte) {
+    const { fichier } = session;
+    if (session.raster === undefined) {
+      session.raster = null;
+      try {
+        const pdf = await chargerPdfSecurise(await fichier.arrayBuffer());
+        if (pdf && pdf.numPages <= PAGES_MAX_PDF) { progBase = 0; progPart = 1; session.raster = await rendreTout(pdf); }
+      } catch (e) { session.raster = null; }
+    }
+    const reference = sansPerte ? sansPerte.size : fichier.size;
+    const image = session.raster && session.raster[cle];
+    session.enImages = session.enImages || {};
+    if (image && image.size < reference * GAIN_MIN_PDF) {
+      session.cache[cle] = image;
+      session.enImages[cle] = true;
+    } else {
+      session.cache[cle] = sansPerte || fichier; // impossible à réduire davantage : signalé à l'écran
+    }
+    return session.cache[cle];
   }
 
 
@@ -428,7 +855,9 @@ let pdfjsLib = window.pdfjsLib || null;
   }
 
   function megas(octets) {
-    const v = Math.max(0.1, octets / 1048576);
+    // Moins de 0,1 Méga : affiché en Ko, sinon un petit fichier réduit semblerait inchangé.
+    if (octets < 0.1 * 1048576) return { n: String(Math.max(1, Math.round(octets / 1024))), unite: 'Ko' };
+    const v = octets / 1048576;
     const n = v < 10 ? v.toFixed(1).replace('.', ',') : String(Math.round(v));
     return { n, unite: v >= 2 ? 'Mégas' : 'Méga' };
   }
@@ -531,15 +960,155 @@ let pdfjsLib = window.pdfjsLib || null;
   const confiance = document.getElementById('confiance');
 
   // ---------- Photos (JPG, PNG, WebP…) ----------
-  // Réduites (plus grand côté) et réencodées en JPEG, pour les 3 qualités d'un coup (rapide).
+  // Règle de l'app : le fichier rendu est TOUJOURS plus léger que celui reçu.
+  // 3 choix pour une photo :
+  //   nette     → « HD » : Full HD (1920 px sur le plus grand côté), netteté renforcée
+  //               (plus nette qu'avant), qualité JPEG élevée. Jamais agrandie.
+  //   equilibre → « Standard » : 1600 px, légère accentuation.
+  //   maximale  → « Économie max » : 1280 px, le plus léger.
+  //   part      : taille maximale par rapport à l'original (l'original sert toujours de plafond)
+  //   etage     : taille maximale par rapport au choix au-dessus (chaque choix est plus léger que le précédent)
+  //   q / qMin  : qualité JPEG visée, et la plus basse acceptée avant de réduire les dimensions
+  //   force     : intensité de l'accentuation (multipliée par le réglage automatique)
   const MODES_PHOTO = {
-    nette:     { maxPx: 2560, qualite: 0.82 },
-    equilibre: { maxPx: 1920, qualite: 0.72 },
-    maximale:  { maxPx: 1280, qualite: 0.62 },
+    nette:     { maxPx: 1920, q: 0.86, qMin: 0.45, part: 0.92, etage: 1,    force: 1 },
+    equilibre: { maxPx: 1600, q: 0.74, qMin: 0.5,  part: 0.6,  etage: 0.8,  force: 0.5 },
+    maximale:  { maxPx: 1280, q: 0.62, qMin: 0.4,  part: 0.35, etage: 0.75, force: 0.35 },
   };
+  const LIBELLES = {
+    pdf:   { nette: 'Haute qualité', equilibre: 'Standard', maximale: 'Économie max' },
+    photo: { nette: 'HD',            equilibre: 'Standard', maximale: 'Économie max' },
+  };
+  function libellesModes(photo) {
+    const l = LIBELLES[photo ? 'photo' : 'pdf'];
+    for (const cle in l) document.querySelector('.modes input[value=' + cle + '] + span .nom-mode').textContent = l[cle];
+  }
   function estImage(f) {
     return /^image\/(jpeg|png|webp|bmp|gif|avif)$/i.test(f.type) || /\.(jpe?g|png|webp|bmp|gif|avif)$/i.test(f.name);
   }
+
+  function toile(l, h) {
+    if (typeof OffscreenCanvas === 'function') return new OffscreenCanvas(l, h);
+    const c = document.createElement('canvas');
+    c.width = l; c.height = h;
+    return c;
+  }
+  function versJpeg(c, q) {
+    return c.convertToBlob
+      ? c.convertToBlob({ type: 'image/jpeg', quality: q })
+      : new Promise(r => c.toBlob(r, 'image/jpeg', q));
+  }
+
+  // Accentuation « masque flou » sur la luminosité (pas de franges de couleur).
+  // Réglage automatique : une photo floue est davantage accentuée qu'une photo déjà nette,
+  // et les petites variations (grain, bruit) sont ignorées.
+  // Renvoie le niveau de détail mesuré avant accentuation (0 = très flou).
+  function accentuer(img, intensite) {
+    const W = img.width, H = img.height, d = img.data, n = W * H;
+    const L = new Float32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) L[i] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+    // Flou gaussien 5×5 séparable (1 4 6 4 1) / 16.
+    const T = new Float32Array(n), B = new Float32Array(n);
+    for (let y = 0; y < H; y++) {
+      const o = y * W;
+      for (let x = 0; x < W; x++) {
+        const a = L[o + Math.max(0, x - 2)], b = L[o + Math.max(0, x - 1)], c = L[o + x],
+              e = L[o + Math.min(W - 1, x + 1)], f = L[o + Math.min(W - 1, x + 2)];
+        T[o + x] = (a + 4 * b + 6 * c + 4 * e + f) / 16;
+      }
+    }
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.max(0, y - 2) * W, y1 = Math.max(0, y - 1) * W, y2 = y * W,
+            y3 = Math.min(H - 1, y + 1) * W, y4 = Math.min(H - 1, y + 2) * W;
+      for (let x = 0; x < W; x++) B[y2 + x] = (T[y0 + x] + 4 * T[y1 + x] + 6 * T[y2 + x] + 4 * T[y3 + x] + T[y4 + x]) / 16;
+    }
+    // Niveau de détail, mesuré seulement là où l'image n'est pas unie (un ciel uni n'est pas « flou »).
+    let somme = 0, nb = 0;
+    for (let i = 0; i < n; i += 5) { const v = Math.abs(L[i] - B[i]); if (v > 0.5) { somme += v; nb++; } }
+    const energie = nb ? somme / nb : 10;
+    // energie faible : photo floue, accentuée davantage ; élevée : déjà nette, accentuée doucement.
+    const force = intensite * Math.min(1, Math.max(0.4, 1.25 - energie * 0.09));
+    // Grain de la photo : valeur médiane des petites variations (la plupart des pixels d'une photo
+    // ne sont pas des contours). Seuls les contours nettement au-dessus du grain sont accentués :
+    // une photo granuleuse (faible lumière) n'a pas son grain renforcé.
+    const histo = new Uint32Array(257);
+    let total = 0;
+    for (let i = 0; i < n; i += 3) { histo[Math.min(256, Math.round(Math.abs(L[i] - B[i]) * 4))]++; total++; }
+    let cumul = 0, mediane = 0;
+    for (let v = 0; v <= 256; v++) { cumul += histo[v]; if (cumul >= total / 2) { mediane = v / 4; break; } }
+    const SEUIL = Math.max(1.5, 3 * mediane);
+    // Anti-halo : le résultat reste dans les valeurs des pixels voisins (± une petite marge),
+    // donc pas de liseré clair ou sombre le long des contours.
+    const MARGE = 6;
+    for (let y = 0; y < H; y++) {
+      const haut = Math.max(0, y - 1) * W, mil = y * W, bas = Math.min(H - 1, y + 1) * W;
+      for (let x = 0; x < W; x++) {
+        const i = mil + x;
+        const diff = L[i] - B[i];
+        if (diff < SEUIL && diff > -SEUIL) continue;
+        const g = Math.max(0, x - 1), dr = Math.min(W - 1, x + 1);
+        let mn = L[i], mx = L[i];
+        for (const r of [haut, mil, bas]) {
+          const a = L[r + g], b = L[r + x], c = L[r + dr];
+          if (a < mn) mn = a; if (a > mx) mx = a;
+          if (b < mn) mn = b; if (b > mx) mx = b;
+          if (c < mn) mn = c; if (c > mx) mx = c;
+        }
+        // Transition douce : seule la part du contour qui dépasse le grain est accentuée.
+        const utile = diff > 0 ? diff - SEUIL : diff + SEUIL;
+        const cible = Math.min(mx + MARGE, Math.max(mn - MARGE, L[i] + force * utile * 1.6));
+        const ajout = cible - L[i];
+        const j = i * 4;
+        d[j] += ajout; d[j + 1] += ajout; d[j + 2] += ajout; // Uint8ClampedArray : borné à 0–255
+      }
+    }
+    return energie;
+  }
+
+  // Une version de la photo : réduite, accentuée, puis encodée avec la meilleure qualité
+  // qui tienne sous « cible » octets. Si même la qualité minimale est trop lourde,
+  // les dimensions sont réduites un peu, jusqu'à passer sous la cible.
+  async function versionPhoto(bitmap, mode, cible) {
+    let ratio = Math.min(1, mode.maxPx / Math.max(bitmap.width, bitmap.height));
+    let energie = null;
+    for (let tour = 0; tour < 12; tour++) {
+      const l = Math.max(16, Math.round(bitmap.width * ratio)), h = Math.max(16, Math.round(bitmap.height * ratio));
+      const c = toile(l, h);
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = 'high';
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, l, h);
+      g.drawImage(bitmap, 0, 0, l, h);
+      if (mode.force > 0) {
+        const img = g.getImageData(0, 0, l, h);
+        const e = accentuer(img, mode.force);
+        if (energie === null) energie = e;
+        g.putImageData(img, 0, 0);
+      }
+      const qMin = tour < 6 ? mode.qMin : 0.3; // dernier recours : qualité plus basse
+      let meilleur = null;
+      const premier = await versJpeg(c, mode.q);
+      if (premier.size <= cible) meilleur = { blob: premier, q: mode.q };
+      else {
+        let bas = qMin, haut = mode.q;
+        const auMin = await versJpeg(c, qMin);
+        if (auMin.size <= cible) {
+          meilleur = { blob: auMin, q: qMin };
+          for (let k = 0; k < 5; k++) { // recherche de la meilleure qualité qui tient sous la cible
+            const m = (bas + haut) / 2;
+            const b = await versJpeg(c, m);
+            if (b.size <= cible) { meilleur = { blob: b, q: m }; bas = m; } else haut = m;
+          }
+        }
+      }
+      c.width = c.height = 0;
+      if (meilleur) return { blob: meilleur.blob, l, h, q: meilleur.q, energie };
+      ratio *= 0.82;
+    }
+    throw new Error('Réduction impossible');
+  }
+
   async function compresserPhoto(fichier) {
     let bitmap;
     try {
@@ -547,22 +1116,43 @@ let pdfjsLib = window.pdfjsLib || null;
     } catch (e) {
       throw new Error('Image illisible');
     }
-    const cache = {};
-    const cles = Object.keys(MODES_PHOTO);
+    const cache = {}, dims = { origine: { l: bitmap.width, h: bitmap.height } };
+    let energie = null;
     try {
+      let plafond = fichier.size - 1; // toujours strictement plus léger que l'original
+      const cles = Object.keys(MODES_PHOTO);
       for (let n = 0; n < cles.length; n++) {
-        const { maxPx, qualite } = MODES_PHOTO[cles[n]];
-        const ratio = Math.min(1, maxPx / Math.max(bitmap.width, bitmap.height));
-        const l = Math.max(1, Math.round(bitmap.width * ratio)), h = Math.max(1, Math.round(bitmap.height * ratio));
-        const jpeg = await encoderJpeg(bitmap, l, h, qualite);
-        // Plus lourd que l'original : on garde l'original.
-        cache[cles[n]] = jpeg.length < fichier.size ? new Blob([jpeg], { type: 'image/jpeg' }) : fichier;
+        const mode = MODES_PHOTO[cles[n]];
+        const cible = Math.max(1024, Math.min(fichier.size * mode.part, plafond * mode.etage, fichier.size - 1));
+        const v = await versionPhoto(bitmap, mode, cible);
+        cache[cles[n]] = v.blob;
+        dims[cles[n]] = { l: v.l, h: v.h };
+        if (energie === null) energie = v.energie;
+        plafond = v.blob.size;
         progres((n + 1) / cles.length);
       }
     } finally {
       bitmap.close();
     }
-    return { fichier, cache, estimations: {} };
+    return { fichier, cache, dims, energie, photo: true, estimations: {} };
+  }
+
+  // Conseil pour une photo : la HD (plus nette et plus légère).
+  function recommanderPhoto() {
+    const f = session.fichier;
+    const d = session.dims.nette, o = session.dims.origine;
+    const red = Math.round((1 - session.cache.nette.size / f.size) * 100);
+    let raison = 'HD ' + d.l + ' × ' + d.h + ' : plus nette qu\'avant (netteté renforcée) et ' + red + ' % plus légère.';
+    if (d.l < o.l) raison += ' Parfaite sur un écran de téléphone ou d\'ordinateur.';
+    if (/^image\/gif$/i.test(f.type) || /\.gif$/i.test(f.name)) raison += ' Une image animée devient une photo fixe.';
+    return { cle: 'nette', raison };
+  }
+
+  // Nom du fichier envoyé : « -HD.jpg », « -compresse.jpg »…
+  function nomPhoto(cle) {
+    const propre = s => s.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '-').slice(0, 180).trim();
+    const base = propre(session.fichier.name.replace(/\.[a-z0-9]{2,5}$/i, ''));
+    return base + (cle === 'nette' ? '-HD' : '-compresse') + '.jpg';
   }
 
   function accepter(f) {
@@ -680,6 +1270,7 @@ let pdfjsLib = window.pdfjsLib || null;
     const tailleOrigine = source.size;
     dernierFichier = session.cache[cle];
     cleAffichee = cle;
+    if (session.photo) nomSortie = nomPhoto(cle);
     const taille = dernierFichier.size;
     const economie = tailleOrigine - taille;
 
@@ -690,7 +1281,12 @@ let pdfjsLib = window.pdfjsLib || null;
     conso.replaceChildren();
     const titre = document.createElement('div');
     titre.className = 'conso-titre';
-    titre.textContent = economie > 0 ? 'Taille de votre document réduite' : 'Taille de votre document';
+    const quoi = session.photo ? 'votre photo' : 'votre document';
+    titre.textContent = 'Taille de ' + quoi + (economie > 0 ? ' réduite' : '');
+    if (session.photo && session.dims[cle]) {
+      const d = session.dims[cle];
+      titre.textContent += ' · ' + d.l + ' × ' + d.h + ' px';
+    }
     conso.appendChild(titre);
 
     const chiffre = document.createElement('div');
@@ -715,7 +1311,7 @@ let pdfjsLib = window.pdfjsLib || null;
         const eco = document.createElement('div');
         eco.className = 'conso-eco';
         const ecoStrong = document.createElement('strong');
-        ecoStrong.textContent = '✓ −' + reduction + '\u00a0% · ' + mo(economie) + ' en moins sur votre forfait';
+        ecoStrong.textContent = '✓ ' + (reduction > 0 ? '−' + reduction : '−<1') + '\u00a0% · ' + mo(economie) + ' en moins sur votre forfait';
         eco.appendChild(ecoStrong);
         conso.appendChild(eco);
 
@@ -766,7 +1362,10 @@ let pdfjsLib = window.pdfjsLib || null;
     note.textContent = 'L\'envoi prend seulement ' + mo(taille) + ' sur votre forfait internet. Votre contact utilisera aussi ' + mo(taille) + ' pour l\'ouvrir.';
     conso.appendChild(note);
     conso.classList.remove('hidden');
-    etat.textContent = '';
+    // Pour une photo, on explique le choix conseillé.
+    etat.textContent = session.photo && session.conseil && cle === session.conseil.cle ? session.conseil.raison
+      : session.enImages && session.enImages[cle] ? 'Pour alléger ce PDF, ses pages ont été transformées en images : le texte n\'est plus sélectionnable.'
+      : '';
   }
 
   // Choisit la qualité la plus nette qui reste sous 1 Mo ; sinon la plus légère.
@@ -821,6 +1420,8 @@ let pdfjsLib = window.pdfjsLib || null;
     enCours = true;
     const photo = estImage(fichier);
     document.querySelector('.fichier .doc').textContent = photo ? 'IMG' : 'PDF';
+    document.getElementById('pretTitre').textContent = photo ? 'Votre photo est prête' : 'Votre document est prêt';
+    libellesModes(photo);
     nomSortie = fichier.name
       .replace(/\.[a-z0-9]{2,5}$/i, '')
       .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '-')
@@ -832,7 +1433,8 @@ let pdfjsLib = window.pdfjsLib || null;
       if (photo) {
         progBase = 0; progPart = 1;
         session = await compresserPhoto(fichier);
-        conseil = recommander();
+        session.conseil = recommanderPhoto();
+        conseil = session.conseil.cle;
       } else {
         const donnees = await fichier.arrayBuffer();
         progBase = 0; progPart = 0.05;
@@ -852,7 +1454,7 @@ let pdfjsLib = window.pdfjsLib || null;
       badge.textContent = 'conseillé';
       document.querySelector('.modes input[value=' + conseil + '] + span').appendChild(badge);
 
-      fichierMeta.textContent = mo(fichier.size) + ' au départ';
+      fichierMeta.textContent = mo(fichier.size) + (photo ? ' · ' + session.dims.origine.l + ' × ' + session.dims.origine.h + ' px' : '') + ' au départ';
       modesBox.classList.remove('hidden');
       afficher();
       actions.classList.remove('hidden');
