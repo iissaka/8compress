@@ -120,16 +120,28 @@ async function garderEcranAllume(oui) {
   } catch (e) { /* non disponible */ }
 }
 
-async function preparer(fichier, desc, version, progres) {
-  const input = new Input({ source: new BlobSource(fichier), formats: ALL_FORMATS });
-  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
-  const video = { codec: 'avc', bitrate: version.debit, forceTranscode: true };
+// Réglages d'une version. Règle : jamais plus lourd que l'original.
+//  - débit vidéo plafonné à 80 % de celui de l'original (une vidéo déjà légère reste légère) ;
+//  - son AAC déjà léger : copié tel quel ; sinon réencodé en AAC 96 kbit/s.
+function reglages(desc, version) {
+  let debit = version.debit;
+  if (desc.debitVideo) debit = Math.min(debit, Math.round(desc.debitVideo * 0.8));
+  const video = { codec: 'avc', bitrate: debit, forceTranscode: true };
   if (Math.max(desc.largeur, desc.hauteur) > version.longCote) {
     if (desc.largeur >= desc.hauteur) video.width = version.longCote; else video.height = version.longCote;
   }
   if (desc.ips && desc.ips > 31) video.frameRate = 30; // 60 i/s → 30 : deux fois moins d'images à envoyer
+  const audio = desc.codecAudio === 'aac' && desc.debitAudio && desc.debitAudio <= 128_000
+    ? { codec: 'aac' } : { codec: 'aac', bitrate: 96_000 };
+  return { video, audio };
+}
+
+async function preparer(fichier, desc, version, progres) {
+  const input = new Input({ source: new BlobSource(fichier), formats: ALL_FORMATS });
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
+  const { video, audio } = reglages(desc, version);
   try {
-    const conv = await Conversion.init({ input, output, video, audio: { codec: 'aac', bitrate: 96_000 } });
+    const conv = await Conversion.init({ input, output, video, audio });
     const ecartees = conv.discardedTracks.map(t => `${t.track.type} (${t.reason})`);
     if (!conv.isValid) throw new Error('conversion impossible : ' + (ecartees.join(', ') || 'raison inconnue'));
     // Sans la piste vidéo, on obtiendrait un fichier « son seul » : refuser.
@@ -154,7 +166,12 @@ $('#preparer').addEventListener('click', async () => {
   zone.replaceChildren();
   rapport('', '--- Préparation ---');
   const base = source.name.replace(/\.[^.]+$/, '');
+  const dejaFaits = new Set();
   for (const version of VERSIONS) {
+    // Vidéo déjà petite : 480p et 720p donneraient le même fichier, on ne le fait qu'une fois.
+    const cle = JSON.stringify(reglages(descSource, version));
+    if (dejaFaits.has(cle)) { rapport(version.nom + ' : identique à la version précédente (vidéo déjà petite)'); continue; }
+    dejaFaits.add(cle);
     const barre = el('i');
     const etat = el('div', { className: 'petit', textContent: version.nom + ' : préparation…' });
     const bloc = el('div', { className: 'resultat' }, el('strong', { textContent: '8compress ' + version.nom }), el('div', { className: 'barre' }, barre), etat);
