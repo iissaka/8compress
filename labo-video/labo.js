@@ -77,7 +77,7 @@ function lignesDescription(d) {
     ['Son', d.codecAudio ? `${d.codecAudio} · ${d.frequence} Hz · ${d.canaux} canal(aux) · ${kbps(d.debitAudio || 0)}` : 'pas de son'],
   ];
 }
-const resume = d => `${d.nom} : ${mo(d.taille)}, ${d.largeur}×${d.hauteur}, ${d.codecVideo}, ${d.ips ? d.ips.toFixed(1) : '?'} i/s, vidéo ${d.debitVideo ? kbps(d.debitVideo) : '?'}, son ${d.codecAudio || 'aucun'} ${d.debitAudio ? kbps(d.debitAudio) : ''}, ${d.duree ? sec(d.duree) : '?'}`;
+const resume = d => `${d.nom} : ${mo(d.taille)}, ${d.largeur ? d.largeur + '×' + d.hauteur : 'PAS D’IMAGES'}, ${d.codecVideo || '-'}, ${d.ips ? d.ips.toFixed(1) : '?'} i/s, vidéo ${d.debitVideo ? kbps(d.debitVideo) : '?'}, son ${d.codecAudio || 'aucun'} ${d.debitAudio ? kbps(d.debitAudio) : ''}, ${d.duree ? sec(d.duree) : '?'}`;
 
 // ---------- 1. Choisir ----------
 let source = null, descSource = null;
@@ -92,11 +92,14 @@ $('#video').addEventListener('change', async e => {
     descSource = await decrire(source);
     zone.replaceChildren(tableau(lignesDescription(descSource)));
     rapport('', '--- Vidéo choisie ---', resume(descSource));
-    if (descSource.lisible === false) {
-      zone.append(el('p', { className: 'erreur', textContent: 'Ce navigateur ne sait pas lire le format de cette vidéo (' + descSource.codecVideo + ').' }));
-      rapport('ATTENTION : codec non lisible ici');
+    const lisible = descSource.largeur && descSource.lisible !== false;
+    if (!lisible) {
+      zone.append(el('p', { className: 'erreur', textContent: descSource.largeur
+        ? `Ce navigateur ne sait pas lire les images de cette vidéo (format ${descSource.codecVideo}). Les vidéos d'iPhone sont souvent en HEVC : faites le test directement sur le téléphone (Safari sur iPhone, Chrome sur Android).`
+        : 'Ce fichier ne contient pas d’images vidéo.' }));
+      rapport('ATTENTION : images non lisibles ici (' + (descSource.codecVideo || 'aucune piste vidéo') + ') — préparation impossible');
     }
-    $('#etapePreparer').hidden = false;
+    $('#etapePreparer').hidden = !lisible;
   } catch (err) {
     zone.replaceChildren(el('p', { className: 'erreur', textContent: 'Vidéo illisible : ' + err.message }));
     rapport('Vidéo illisible : ' + err.message);
@@ -129,6 +132,8 @@ async function preparer(fichier, desc, version, progres) {
     const conv = await Conversion.init({ input, output, video, audio: { codec: 'aac', bitrate: 96_000 } });
     const ecartees = conv.discardedTracks.map(t => `${t.track.type} (${t.reason})`);
     if (!conv.isValid) throw new Error('conversion impossible : ' + (ecartees.join(', ') || 'raison inconnue'));
+    // Sans la piste vidéo, on obtiendrait un fichier « son seul » : refuser.
+    if (conv.discardedTracks.some(t => t.track.type === 'video')) throw new Error('les images de la vidéo ne peuvent pas être lues ici : ' + ecartees.join(', '));
     conv.onProgress = p => progres(p);
     const t0 = performance.now();
     await conv.execute();
