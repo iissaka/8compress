@@ -108,10 +108,13 @@ $('#video').addEventListener('change', async e => {
 
 // ---------- 2. Préparer ----------
 // longCote : plus grand côté visé ; debit : débit vidéo visé (bit/s). Jamais agrandie.
-const VERSIONS = [
-  { nom: '480p', longCote: 854, debit: 1_000_000 },
-  { nom: '720p', longCote: 1280, debit: 2_000_000 },
-];
+const VERSIONS = {
+  normal: { nom: 'Normal 480p', court: '480p', longCote: 854, debit: 1_000_000 },
+  hd: { nom: 'HD 720p', court: '720p', longCote: 1280, debit: 2_000_000 },
+};
+// Puce vidéo : 'no-preference' = le navigateur choisit ; 'prefer-hardware' = puce vidéo du téléphone ;
+// 'prefer-software' = calcul « à la main » par le processeur.
+const PUCES = { 'no-preference': 'auto', 'prefer-hardware': 'puce vidéo forcée', 'prefer-software': 'sans puce vidéo' };
 let verrouEcran = null;
 async function garderEcranAllume(oui) {
   try {
@@ -122,30 +125,34 @@ async function garderEcranAllume(oui) {
 
 // Réglages d'une version. Règle : jamais plus lourd que l'original.
 //  - débit vidéo plafonné à 80 % de celui de l'original (une vidéo déjà légère reste légère) ;
-//  - son AAC déjà léger : copié tel quel ; sinon réencodé en AAC 96 kbit/s.
-function reglages(desc, version) {
+//  - dimensions multiples de 16 (certains encodeurs Android refusent 480×854 → 480×848, comme WhatsApp) ;
+//  - son AAC : copié tel quel (aucun réencodage : marche même si le téléphone ne sait pas encoder l'AAC) ;
+//    autre son (ex. PCM des .MOV d'iPhone) : réencodé en AAC 96 kbit/s.
+const multiple16 = x => Math.max(16, Math.round(x / 16) * 16);
+function reglages(desc, version, puce = 'no-preference') {
   let debit = version.debit;
   if (desc.debitVideo) debit = Math.min(debit, Math.round(desc.debitVideo * 0.8));
-  const video = { codec: 'avc', bitrate: debit, forceTranscode: true };
-  if (Math.max(desc.largeur, desc.hauteur) > version.longCote) {
-    if (desc.largeur >= desc.hauteur) video.width = version.longCote; else video.height = version.longCote;
-  }
+  const video = { codec: 'avc', bitrate: debit, forceTranscode: true, hardwareAcceleration: puce };
+  const echelle = Math.min(1, version.longCote / Math.max(desc.largeur, desc.hauteur));
+  const l = multiple16(desc.largeur * echelle), h = multiple16(desc.hauteur * echelle);
+  if (echelle < 1) Object.assign(video, { width: l, height: h, fit: 'fill' }); // étirement < 1 %, invisible
   if (desc.ips && desc.ips > 31) video.frameRate = 30; // 60 i/s → 30 : deux fois moins d'images à envoyer
-  const audio = desc.codecAudio === 'aac' && desc.debitAudio && desc.debitAudio <= 128_000
-    ? { codec: 'aac' } : { codec: 'aac', bitrate: 96_000 };
+  const audio = desc.codecAudio === 'aac' ? { codec: 'aac' } : { codec: 'aac', bitrate: 96_000 };
   return { video, audio };
 }
 
-async function preparer(fichier, desc, version, progres) {
+async function preparer(fichier, desc, version, puce, progres) {
   const input = new Input({ source: new BlobSource(fichier), formats: ALL_FORMATS });
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
-  const { video, audio } = reglages(desc, version);
+  const { video, audio } = reglages(desc, version, puce);
   try {
     const conv = await Conversion.init({ input, output, video, audio });
     const ecartees = conv.discardedTracks.map(t => `${t.track.type} (${t.reason})`);
     if (!conv.isValid) throw new Error('conversion impossible : ' + (ecartees.join(', ') || 'raison inconnue'));
     // Sans la piste vidéo, on obtiendrait un fichier « son seul » : refuser.
     if (conv.discardedTracks.some(t => t.track.type === 'video')) throw new Error('les images de la vidéo ne peuvent pas être lues ici : ' + ecartees.join(', '));
+    // Vidéo sans son alors que l'original en a : refuser aussi.
+    if (conv.discardedTracks.some(t => t.track.type === 'audio')) throw new Error('le son ne peut pas être converti sur ce téléphone (' + ecartees.join(', ') + ') : la vidéo serait muette');
     conv.onProgress = p => progres(p);
     const t0 = performance.now();
     await conv.execute();
@@ -157,66 +164,68 @@ async function preparer(fichier, desc, version, progres) {
   }
 }
 
-$('#preparer').addEventListener('click', async () => {
-  if (!source || !descSource) return;
-  const bouton = $('#preparer');
-  bouton.disabled = true;
+let enCours = false;
+async function lancer(cle) {
+  if (!source || !descSource || enCours) return;
+  enCours = true;
+  document.querySelectorAll('.preparer').forEach(b => b.disabled = true);
   await garderEcranAllume(true);
+  const version = VERSIONS[cle];
+  const puce = $('#puce').value;
   const zone = $('#resultats');
-  zone.replaceChildren();
-  rapport('', '--- Préparation ---');
   const base = source.name.replace(/\.[^.]+$/, '');
-  const dejaFaits = new Set();
-  for (const version of VERSIONS) {
-    // Vidéo déjà petite : 480p et 720p donneraient le même fichier, on ne le fait qu'une fois.
-    const cle = JSON.stringify(reglages(descSource, version));
-    if (dejaFaits.has(cle)) { rapport(version.nom + ' : identique à la version précédente (vidéo déjà petite)'); continue; }
-    dejaFaits.add(cle);
-    const barre = el('i');
-    const etat = el('div', { className: 'petit', textContent: version.nom + ' : préparation…' });
-    const bloc = el('div', { className: 'resultat' }, el('strong', { textContent: '8compress ' + version.nom }), el('div', { className: 'barre' }, barre), etat);
-    zone.append(bloc);
-    try {
-      const { blob, duree, ecartees } = await preparer(source, descSource, version, p => {
-        barre.style.width = Math.round(p * 100) + '%';
-        etat.textContent = version.nom + ' : ' + Math.round(p * 100) + ' %';
-      });
-      barre.style.width = '100%';
-      const nom = `${base}-8c-${version.nom}.mp4`;
-      const fichier = new File([blob], nom, { type: 'video/mp4' });
-      const desc = await decrire(fichier);
-      const vitesse = descSource.duree ? descSource.duree / duree : 0;
-      etat.replaceChildren(
-        tableau([
-          ['Poids', `${mo(blob.size)} (${ecart(blob.size, source.size)})`],
-          ['Image', `${desc.largeur} × ${desc.hauteur} · ${desc.ips ? desc.ips.toFixed(0) : '?'} i/s`],
-          ['Débit', `vidéo ${kbps(desc.debitVideo || 0)} · son ${desc.codecAudio ? kbps(desc.debitAudio || 0) : 'aucun'}`],
-          ['Temps', `${sec(duree)} (${vitesse ? vitesse.toFixed(1).replace('.', ',') + '× la durée de la vidéo' : '?'})`],
-        ]));
-      if (ecartees.length) etat.append(el('p', { className: 'erreur', textContent: 'Pistes écartées : ' + ecartees.join(', ') }));
-      const lecteur = el('video', { controls: true, playsInline: true, preload: 'metadata', src: URL.createObjectURL(blob) });
-      const envoyer = el('button', { className: 'vert', textContent: 'Envoyer (WhatsApp…)' });
-      envoyer.addEventListener('click', async () => {
-        try {
-          if (navigator.canShare && navigator.canShare({ files: [fichier] })) await navigator.share({ files: [fichier] });
-          else alert('Partage non disponible ici : utilisez « Télécharger ».');
-        } catch (err) { if (err.name !== 'AbortError') alert('Partage impossible : ' + err.message); }
-      });
-      const telecharger = el('button', { className: 'second', textContent: 'Télécharger' });
-      telecharger.addEventListener('click', () => {
-        const a = el('a', { href: URL.createObjectURL(blob), download: nom });
-        document.body.append(a); a.click(); a.remove();
-      });
-      bloc.append(lecteur, el('div', { className: 'rangee' }, envoyer, telecharger));
-      rapport(`${version.nom} : ${mo(blob.size)} (${ecart(blob.size, source.size)}) en ${sec(duree)} (${vitesse.toFixed(2)}× temps réel) → ` + resume(desc) + (ecartees.length ? ' · ÉCARTÉ : ' + ecartees.join(', ') : ''));
-    } catch (err) {
-      etat.replaceChildren(el('p', { className: 'erreur', textContent: 'Échec : ' + err.message }));
-      rapport(version.nom + ' : ÉCHEC ' + err.message);
-    }
+  const titre = `${version.nom} · ${PUCES[puce]}`;
+  const barre = el('i');
+  const etat = el('div', { className: 'petit', textContent: 'Démarrage…' });
+  const bloc = el('div', { className: 'resultat' }, el('strong', { textContent: '8compress ' + titre }), el('div', { className: 'barre' }, barre), etat);
+  zone.prepend(bloc);
+  const t0 = performance.now();
+  try {
+    const { blob, duree, ecartees } = await preparer(source, descSource, version, puce, p => {
+      barre.style.width = Math.round(p * 100) + '%';
+      const ecoule = (performance.now() - t0) / 1000;
+      // Temps restant estimé d'après la vitesse depuis le début.
+      const reste = p > 0.03 ? ecoule * (1 - p) / p : null;
+      etat.textContent = Math.round(p * 100) + ' %' + (reste !== null ? ' · encore ' + sec(reste) : ' · estimation du temps…');
+    });
+    barre.style.width = '100%';
+    const nom = `${base}-8c-${version.court}.mp4`;
+    const fichier = new File([blob], nom, { type: 'video/mp4' });
+    const desc = await decrire(fichier);
+    const vitesse = descSource.duree ? descSource.duree / duree : 0;
+    etat.replaceChildren(
+      tableau([
+        ['Poids', `${mo(blob.size)} (${ecart(blob.size, source.size)})`],
+        ['Image', `${desc.largeur} × ${desc.hauteur} · ${desc.ips ? desc.ips.toFixed(0) : '?'} i/s`],
+        ['Débit', `vidéo ${kbps(desc.debitVideo || 0)} · son ${desc.codecAudio ? kbps(desc.debitAudio || 0) : 'aucun'}`],
+        ['Temps', `${sec(duree)} pour ${descSource.duree ? sec(descSource.duree) : '?'} de vidéo (${vitesse ? vitesse.toFixed(1).replace('.', ',') + '× plus vite que la lecture' : '?'})`],
+      ]));
+    if (ecartees.length) etat.append(el('p', { className: 'erreur', textContent: 'Pistes écartées : ' + ecartees.join(', ') }));
+    const lecteur = el('video', { controls: true, playsInline: true, preload: 'metadata', src: URL.createObjectURL(blob) });
+    const envoyer = el('button', { className: 'vert', textContent: 'Envoyer (WhatsApp…)' });
+    envoyer.addEventListener('click', async () => {
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [fichier] })) await navigator.share({ files: [fichier] });
+        else alert('Partage non disponible ici : utilisez « Télécharger ».');
+      } catch (err) { if (err.name !== 'AbortError') alert('Partage impossible : ' + err.message); }
+    });
+    const telecharger = el('button', { className: 'second', textContent: 'Télécharger' });
+    telecharger.addEventListener('click', () => {
+      const a = el('a', { href: URL.createObjectURL(blob), download: nom });
+      document.body.append(a); a.click(); a.remove();
+    });
+    bloc.append(lecteur, el('div', { className: 'rangee' }, envoyer, telecharger));
+    rapport('', `--- Préparation ${titre} ---`, `${mo(blob.size)} (${ecart(blob.size, source.size)}) en ${sec(duree)} (${vitesse.toFixed(2)}× temps réel) → ` + resume(desc) + (ecartees.length ? ' · ÉCARTÉ : ' + ecartees.join(', ') : ''));
+  } catch (err) {
+    etat.replaceChildren(el('p', { className: 'erreur', textContent: 'Échec : ' + err.message }));
+    rapport('', `--- Préparation ${titre} ---`, `ÉCHEC après ${sec((performance.now() - t0) / 1000)} : ${err.message}`);
   }
   await garderEcranAllume(false);
-  bouton.disabled = false;
-});
+  document.querySelectorAll('.preparer').forEach(b => b.disabled = false);
+  enCours = false;
+}
+$('#prepNormal').addEventListener('click', () => lancer('normal'));
+$('#prepHD').addEventListener('click', () => lancer('hd'));
 
 // ---------- 4. Comparer ----------
 let cmpOrigine = null, cmpAutres = [];
@@ -289,8 +298,27 @@ $('#comparer').addEventListener('click', async () => {
         const h = await empreinte(f);
         const identique = empreintes[h];
         empreintes[h] = empreintes[h] || f.name;
-        const ims = await images(f, instants, L, H);
-        const scores = ims.map((im, k) => im && refs[k] ? psnr(refs[k], im) : null).filter(x => x !== null);
+        // Fichier identique octet pour octet : aucune perte, inutile de mesurer.
+        // Sinon, pour chaque instant, on compare aussi l'image juste avant et juste après
+        // et on garde la meilleure : un décalage de quelques millisecondes ne doit pas fausser la note.
+        let ims, scores;
+        if (identique || h === hO) { ims = refs; scores = refs.map(() => 99); }
+        else {
+          const pas = 1 / Math.max(24, dO.ips || 30);
+          const autour = instants.flatMap(t => [Math.max(0, t - pas), t, t + pas]);
+          const voisines = await images(f, autour, L, H);
+          ims = []; scores = [];
+          instants.forEach((t, k) => {
+            let meilleur = null, img = null;
+            for (const im of voisines.slice(3 * k, 3 * k + 3)) {
+              if (!im || !refs[k]) continue;
+              const p = psnr(refs[k], im);
+              if (meilleur === null || p > meilleur) { meilleur = p; img = im; }
+            }
+            ims.push(img);
+            if (meilleur !== null) scores.push(meilleur);
+          });
+        }
         const moyen = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
         const pire = scores.length ? Math.min(...scores) : 0;
         bloc.append(tableau([

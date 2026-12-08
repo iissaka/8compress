@@ -69,10 +69,17 @@
   </section>
 
   <section class="carte" id="etapePreparer" hidden>
-    <h2>2. Préparer les versions 8compress</h2>
-    <p class="petit">480p ≈ envoi WhatsApp normal · 720p ≈ envoi WhatsApp HD. Gardez la page ouverte pendant le travail.</p>
+    <h2>2. Préparer la version 8compress</h2>
+    <p class="petit">Normal ≈ envoi WhatsApp normal · HD ≈ envoi WhatsApp HD. Gardez la page ouverte pendant le travail.</p>
+    <p class="petit"><label>Puce vidéo :
+      <select id="puce">
+        <option value="no-preference">Auto (le navigateur choisit)</option>
+        <option value="prefer-hardware">Forcer la puce vidéo du téléphone</option>
+        <option value="prefer-software">Sans la puce vidéo</option>
+      </select></label></p>
     <div class="rangee">
-      <button id="preparer">Préparer 480p et 720p</button>
+      <button class="preparer" id="prepNormal">Préparer Normal</button>
+      <button class="preparer" id="prepHD">Préparer HD</button>
     </div>
     <div id="resultats" style="display:grid;gap:12px;margin-top:12px"></div>
   </section>
@@ -81,7 +88,7 @@
     <h2>3. Le test WhatsApp</h2>
     <ol class="petit">
       <li>Envoyez <b>la vidéo d'origine</b> depuis la galerie, en normal, puis en <b>HD</b>.</li>
-      <li>Envoyez <b>chaque version 8compress</b> avec le bouton « Envoyer » ci-dessus, en normal, puis en HD.</li>
+      <li>Envoyez <b>la version 8compress</b> avec le bouton « Envoyer » ci-dessus, en normal, puis en HD.</li>
       <li>Sur le téléphone qui reçoit : enregistrez les vidéos reçues, puis transférez-les sur l'ordinateur.</li>
       <li>Dans la partie 4, comparez-les à l'original.</li>
     </ol>
