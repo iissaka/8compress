@@ -39,6 +39,8 @@
   .choix label:has(input:checked) { border-color: var(--corail); background: #fff6f5; }
   .choix input { margin-top: 4px; accent-color: var(--corail); }
   .choix b { display: block; }
+  .choix label.grise { opacity: .55; cursor: not-allowed; background: #faf7f7; }
+  .choix .raison { display: block; margin-top: 4px; font-size: .82rem; color: var(--alerte); font-weight: 600; }
   input[type=file] { max-width: 100%; }
   table { width: 100%; border-collapse: collapse; font-size: .875rem; }
   th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--ligne); vertical-align: top; }
@@ -49,7 +51,7 @@
   .barre i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #f4c66f, var(--corail)); }
   .ok { background: var(--vert-doux); color: #17704a; border-radius: 10px; padding: 8px 10px; }
   .erreur { background: var(--alerte-doux); color: var(--alerte); border-radius: 10px; padding: 8px 10px; }
-  textarea { width: 100%; min-height: 180px; font: 12px/1.4 ui-monospace, Consolas, monospace; border: 1px solid var(--ligne); border-radius: 10px; padding: 8px; }
+  textarea { width: 100%; min-height: 180px; resize: none; overflow: hidden; font: 12px/1.4 ui-monospace, Consolas, monospace; border: 1px solid var(--ligne); border-radius: 10px; padding: 8px; }
   .enreg { display: grid; gap: 10px; margin: 6px 0 4px; }
   button.stop { background: var(--titre); }
   .chrono { font: 600 1.4rem/1 ui-monospace, Consolas, monospace; color: var(--alerte); font-variant-numeric: tabular-nums; }
@@ -120,9 +122,9 @@
 
   <section class="carte">
     <h2>Rapport</h2>
-    <p class="petit">Copiez ce texte et envoyez-le pour l'analyse.</p>
+    <p class="petit">Envoyez ce texte pour l'analyse (WhatsApp, e-mail, Notes…).</p>
     <textarea id="rapport" readonly></textarea>
-    <div class="rangee" style="margin-top:8px"><button class="second" id="copier">Copier le rapport</button></div>
+    <div class="rangee" style="margin-top:8px"><button class="vert" id="envoyerRapport">Envoyer le rapport</button><button class="second" id="copier">Copier le rapport</button></div>
   </section>
 
   <p class="petit">Encodeurs : <a href="https://lame.sourceforge.io/">LAME</a> (MP3), FFmpeg (AAC), libFLAC, via Mediabunny — licences dans <code>vendor/licences-audio</code>.</p>

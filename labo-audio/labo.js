@@ -11,7 +11,9 @@ function rapport(...l) {
   lignesRapport.push(...l);
   const z = $('#rapport');
   z.value = lignesRapport.join('\n');
-  z.scrollTop = z.scrollHeight; // montrer les dernières lignes
+  // La case s'agrandit pour tout montrer (sur iPhone, on ne voit pas qu'on peut défiler dedans).
+  z.style.height = 'auto';
+  z.style.height = (z.scrollHeight + 4) + 'px';
 }
 
 const mo = o => o >= 1048576 ? (o / 1048576).toFixed(1).replace('.', ',') + ' Mo' : Math.round(o / 1024) + ' Ko';
@@ -46,7 +48,8 @@ async function assurerEncodeur(codec, config) {
 }
 
 // ---------- Appareil ----------
-rapport('=== Labo audio 8compress ===', 'Date : ' + new Date().toISOString(), 'Appareil : ' + navigator.userAgent,
+const VERSION_LABO = '2026-12-11 · enregistrement v2';
+rapport('=== Labo audio 8compress ===', 'Version du labo : ' + VERSION_LABO, 'Date : ' + new Date().toISOString(), 'Appareil : ' + navigator.userAgent,
   'Cœurs : ' + (navigator.hardwareConcurrency || '?') + ' · Mémoire : ' + (navigator.deviceMemory ? navigator.deviceMemory + ' Go' : '?')
   + ' · WebCodecs audio : ' + (typeof AudioEncoder === 'function' ? 'oui' : 'NON'));
 (async () => {
@@ -146,6 +149,7 @@ async function chargerSource(fichier, enregistrement = false) {
       return;
     }
     $('#etapePreparer').hidden = false;
+    majChoix(true);
   } catch (err) {
     if (numero !== numeroChoix) return;
     descSource = null;
@@ -192,19 +196,32 @@ $('#enregistrer').addEventListener('click', async () => {
     return;
   }
   $('#enregistrer').disabled = true;
+  rapport('', '--- Enregistrement ---', 'Appui sur Enregistrer : demande du micro…');
+  $('#infoSource').replaceChildren(el('p', { className: 'petit', textContent: 'Demande du micro… Si le téléphone pose la question, appuyez sur « Autoriser ».' }));
   let flux;
   try {
     // Son brut, sans traitement du téléphone (pas de réduction de bruit qui abîme la voix ou la musique).
-    flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const demande = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    let minuteur, abandon = false;
+    const delai = new Promise((_, rejeter) => { minuteur = setTimeout(() => { abandon = true; rejeter(Object.assign(new Error('pas de réponse du micro après 20 s'), { name: 'Delai' })); }, 20_000); });
+    // Si le micro répond trop tard, on le referme aussitôt.
+    demande.then(f => { if (abandon) f.getTracks().forEach(t => t.stop()); }, () => {});
+    flux = await Promise.race([demande, delai]).finally(() => clearTimeout(minuteur));
+    $('#infoSource').replaceChildren();
+    rapport('Micro accordé.');
   } catch (err) {
     $('#enregistrer').disabled = false;
+    const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent);
     const texte = err.name === 'NotAllowedError' || err.name === 'SecurityError'
-      ? 'Le micro est refusé. Autorisez le micro pour ce site (cadenas ou ⓘ à côté de l’adresse → Autorisations → Micro), puis réessayez.'
+      ? (iphone
+        ? 'Le micro est refusé. Sur iPhone : Réglages → ' + (/CriOS/.test(navigator.userAgent) ? 'Chrome' : 'Safari') + ' → Micro : autorisez-le, puis rechargez cette page et réessayez.'
+        : 'Le micro est refusé. Autorisez le micro pour ce site (cadenas ou ⓘ à côté de l’adresse → Autorisations → Micro), puis réessayez.')
+      : err.name === 'Delai' ? 'Le téléphone ne répond pas pour le micro. ' + (iphone ? 'Vérifiez Réglages → ' + (/CriOS/.test(navigator.userAgent) ? 'Chrome' : 'Safari') + ' → Micro, ' : 'Vérifiez l’autorisation du micro, ') + 'puis rechargez la page et réessayez.'
       : err.name === 'NotFoundError' ? 'Aucun micro trouvé sur cet appareil.'
       : err.name === 'NotReadableError' ? 'Le micro est déjà utilisé par une autre application (appel, enregistreur…). Fermez-la puis réessayez.'
       : 'Micro indisponible : ' + err.message;
     erreurZone(texte);
-    rapport('', 'Micro refusé ou indisponible : ' + err.name + ' ' + err.message);
+    rapport('Micro refusé ou indisponible : ' + err.name + ' ' + err.message);
     return;
   }
   const type = TYPES_ENREG.find(t => MediaRecorder.isTypeSupported(t)) || '';
@@ -215,7 +232,7 @@ $('#enregistrer').addEventListener('click', async () => {
     flux.getTracks().forEach(t => t.stop());
     $('#enregistrer').disabled = false;
     erreurZone('Enregistrement impossible : ' + err.message);
-    rapport('', 'MediaRecorder impossible : ' + err.message);
+    rapport('MediaRecorder impossible : ' + err.message);
     return;
   }
   const morceaux = [];
@@ -228,6 +245,7 @@ $('#enregistrer').addEventListener('click', async () => {
   // Niveau du micro : montre que le son arrive.
   try {
     const ctx = new AudioContext();
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const analyse = ctx.createAnalyser();
     analyse.fftSize = 1024;
     ctx.createMediaStreamSource(flux).connect(analyse);
@@ -245,16 +263,25 @@ $('#enregistrer').addEventListener('click', async () => {
     boucle();
   } catch (err) { /* pas d'indicateur de niveau */ }
 
-  recorder.start(1000); // un morceau par seconde : un arrêt brutal garde ce qui précède
+  try {
+    recorder.start(1000); // un morceau par seconde : un arrêt brutal garde ce qui précède
+  } catch (err) {
+    flux.getTracks().forEach(t => t.stop());
+    enreg = null;
+    $('#enregistrer').disabled = false;
+    erreurZone('Enregistrement impossible : ' + err.message);
+    rapport('Démarrage impossible : ' + err.name + ' ' + err.message);
+    return;
+  }
   enreg.minuterie = setInterval(() => { if (enreg) $('#chrono').textContent = horloge((Date.now() - enreg.debut) / 1000); }, 500);
   source = null; descSource = null; numeroChoix++;
   $('#infoSource').replaceChildren();
   $('#resultats').replaceChildren();
   $('#etapePreparer').hidden = true;
   afficherEnregistrement(true);
-  await garderEcranAllume(true);
   const r = piste.getSettings ? piste.getSettings() : {};
-  rapport('', '--- Enregistrement ---', `Micro : ${piste.label || '?'} · ${r.sampleRate || '?'} Hz · ${r.channelCount || '?'} canal(aux) · format ${recorder.mimeType || type || 'par défaut'}`);
+  rapport(`Enregistrement démarré · micro : ${piste.label || '?'} · ${r.sampleRate || '?'} Hz · ${r.channelCount || '?'} canal(aux) · format ${recorder.mimeType || type || 'par défaut'}`);
+  await garderEcranAllume(true);
 });
 
 $('#arreter').addEventListener('click', () => arreter('bouton Arrêter'));
@@ -281,7 +308,7 @@ async function arreter(raison) {
   const d = new Date(), z = n => String(n).padStart(2, '0');
   const nom = `enregistrement-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-${z(d.getHours())}h${z(d.getMinutes())}.${ext}`;
   const fichier = new File(e.morceaux, nom, { type });
-  rapport(`Arrêt (${raison}) après ${sec(duree)} · ${mo(fichier.size)}`);
+  rapport(`Arrêt (${raison}) après ${sec(duree)} · ${mo(fichier.size)} en ${e.morceaux.length} morceau(x) · format ${type}`);
   if (!fichier.size) {
     erreurZone('Rien n’a été enregistré. Vérifiez que le micro fonctionne, puis réessayez.');
     return;
@@ -419,12 +446,65 @@ $('#preparer').addEventListener('click', async () => {
   enCours = false;
 });
 
+// ---------- Choix possibles selon l'audio ----------
+// Règle 8compress : le résultat doit être plus léger. Un choix qui alourdirait l'audio est grisé.
+// Le sans perte (FLAC) n'a de sens que pour un audio non compressé (WAV, AIFF) ou déjà en FLAC/ALAC.
+const sansPerteSource = codec => /^(pcm|flac|alac)/i.test(codec || '');
+function raisonGrise(mode, format) {
+  const d = descSource;
+  if (!d) return null;
+  if (mode === 'sansperte') return sansPerteSource(d.codec) ? null : 'Votre audio est déjà compressé : le sans perte le rendrait plus lourd.';
+  if (sansPerteSource(d.codec) || !d.debit) return null;
+  const cible = DEBITS[mode][format];
+  return cible >= d.debit * 0.95 ? `Votre audio est déjà à ${kbps(d.debit)} : ce choix le rendrait plus lourd.` : null;
+}
+function majChoix(nouvelAudio = false) {
+  const format = $('#format').value;
+  let premierPossible = null;
+  for (const r of document.querySelectorAll('input[name=mode]')) {
+    const raison = raisonGrise(r.value, format);
+    const label = r.closest('label');
+    r.disabled = !!raison;
+    label.classList.toggle('grise', !!raison);
+    let note = label.querySelector('.raison');
+    if (raison) {
+      if (!note) { note = el('span', { className: 'raison' }); label.querySelector('span').append(note); }
+      note.textContent = raison;
+    } else if (note) note.remove();
+    if (!raison && !premierPossible) premierPossible = r;
+  }
+  const coche = document.querySelector('input[name=mode]:checked');
+  // Nouvel audio : « Voix » cochée d'office (ou le premier choix possible).
+  if (nouvelAudio || !coche || coche.disabled) { const voix = document.querySelector('input[name=mode][value=voix]'); (voix.disabled ? premierPossible : voix)?.click(); }
+  const aucun = !premierPossible;
+  if (aucun) document.querySelectorAll('input[name=mode]').forEach(r => { r.checked = false; });
+  $('#preparer').disabled = aucun || enCours;
+  let msg = $('#dejaLeger');
+  if (aucun && !msg) { msg = el('p', { id: 'dejaLeger', className: 'erreur', textContent: 'Cet audio est déjà très léger : gardez l’original, il est prêt à envoyer.' }); $('#modes').after(msg); }
+  else if (!aucun && msg) msg.remove();
+  $('#format').disabled = (document.querySelector('input[name=mode]:checked') || {}).value === 'sansperte';
+}
 // Le format n'a pas de sens pour « sans perte » (toujours FLAC).
 document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => {
   $('#format').disabled = document.querySelector('input[name=mode]:checked').value === 'sansperte';
 }));
+$('#format').addEventListener('change', () => majChoix());
 
+// ---------- Rapport : copier ou envoyer ----------
 $('#copier').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText($('#rapport').value); $('#copier').textContent = 'Copié ✓'; }
-  catch (e) { $('#rapport').select(); document.execCommand('copy'); }
+  const z = $('#rapport');
+  try { await navigator.clipboard.writeText(z.value); $('#copier').textContent = 'Copié ✓'; return; } catch (e) { /* plan B */ }
+  try {
+    z.focus(); z.select(); z.setSelectionRange(0, z.value.length);
+    if (document.execCommand('copy')) { $('#copier').textContent = 'Copié ✓'; return; }
+  } catch (e) { /* rien */ }
+  $('#copier').textContent = 'Copie impossible : utilisez « Envoyer le rapport »';
+});
+$('#envoyerRapport').addEventListener('click', async () => {
+  const texte = $('#rapport').value;
+  try {
+    if (navigator.share) { await navigator.share({ title: 'Rapport labo audio 8compress', text: texte }); return; }
+  } catch (err) { if (err.name === 'AbortError') return; }
+  // Sans partage : ouvrir WhatsApp avec le texte.
+  location.href = 'https://wa.me/?text=' + encodeURIComponent(texte.slice(0, 6000));
 });
