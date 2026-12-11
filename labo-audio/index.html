@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="only light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self'; connect-src 'self' blob: data:; worker-src 'self' blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Labo audio 8compress</title>
+<link rel="icon" type="image/png" href="../icones/favicon-64.png">
+<style>
+  :root {
+    --fond: #faf5ee; --carte: #ffffff; --ligne: #f1dfe3; --titre: #a9254e; --texte: #3b1f2b;
+    --discret: #8a6b75; --corail: #f25d5b; --vert: #1faa54; --vert-doux: #e7f6ec; --alerte: #b3261e; --alerte-doux: #fdecea;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fond); color: var(--texte); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 20px 16px 60px; display: grid; gap: 16px; }
+  header { display: flex; align-items: center; gap: 12px; }
+  header img { width: 44px; height: 44px; }
+  h1 { margin: 0; font-size: 1.35rem; color: var(--titre); }
+  h2 { margin: 0 0 8px; font-size: 1.05rem; color: var(--titre); }
+  p { margin: 0 0 8px; }
+  .carte { background: var(--carte); border: 1px solid var(--ligne); border-radius: 18px; padding: 16px; }
+  .petit { font-size: .85rem; color: var(--discret); }
+  button {
+    font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 11px 18px; cursor: pointer;
+    background: var(--corail); color: #fff; display: inline-flex; align-items: center; gap: 8px;
+  }
+  button.second { background: #fff; color: var(--titre); border: 1.5px solid var(--ligne); }
+  button.vert { background: var(--vert); }
+  button:disabled { opacity: .5; cursor: default; }
+  select { font: inherit; padding: 8px 10px; border-radius: 10px; border: 1.5px solid var(--ligne); background: #fff; color: var(--texte); max-width: 100%; }
+  .rangee { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .choix { display: grid; gap: 8px; }
+  .choix label { display: flex; gap: 10px; align-items: flex-start; border: 1.5px solid var(--ligne); border-radius: 14px; padding: 10px 12px; cursor: pointer; }
+  .choix label:has(input:checked) { border-color: var(--corail); background: #fff6f5; }
+  .choix input { margin-top: 4px; accent-color: var(--corail); }
+  .choix b { display: block; }
+  input[type=file] { max-width: 100%; }
+  table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--ligne); vertical-align: top; }
+  th { color: var(--discret); font-weight: 600; white-space: nowrap; }
+  .resultat { border: 1px solid var(--ligne); border-radius: 14px; padding: 12px; display: grid; gap: 8px; }
+  .resultat audio { width: 100%; }
+  .barre { height: 8px; background: var(--ligne); border-radius: 99px; overflow: hidden; }
+  .barre i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #f4c66f, var(--corail)); }
+  .ok { background: var(--vert-doux); color: #17704a; border-radius: 10px; padding: 8px 10px; }
+  .erreur { background: var(--alerte-doux); color: var(--alerte); border-radius: 10px; padding: 8px 10px; }
+  textarea { width: 100%; min-height: 180px; font: 12px/1.4 ui-monospace, Consolas, monospace; border: 1px solid var(--ligne); border-radius: 10px; padding: 8px; }
+  ol { margin: 0; padding-left: 20px; }
+  ol li { margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="../icones/logo-8.png" alt="">
+    <div>
+      <h1>Labo audio</h1>
+      <div class="petit">Page de test — rien ne quitte votre téléphone</div>
+    </div>
+  </header>
+
+  <section class="carte">
+    <h2>1. Choisir un audio</h2>
+    <p class="petit">Un enregistrement lourd : prêche, conférence, musique, voix off… (MP3, WAV, M4A, FLAC, OGG, ou une vidéo dont on garde le son).</p>
+    <input type="file" id="audio" accept="audio/*,video/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus">
+    <div id="infoSource"></div>
+  </section>
+
+  <section class="carte" id="etapePreparer" hidden>
+    <h2>2. Préparer la version 8compress</h2>
+    <div class="choix" id="modes">
+      <label><input type="radio" name="mode" value="voix" checked><span><b>Voix</b><span class="petit">Prêche, conférence, cours, interview. Le plus léger, voix claire.</span></span></label>
+      <label><input type="radio" name="mode" value="musique"><span><b>Musique</b><span class="petit">Chants, chorale, morceaux. Bon son, en stéréo.</span></span></label>
+      <label><input type="radio" name="mode" value="studio"><span><b>Studio</b><span class="petit">Voix off pour un studio. Qualité quasi intacte.</span></span></label>
+      <label><input type="radio" name="mode" value="sansperte"><span><b>Studio sans perte</b><span class="petit">Exactement le même son, fichier plus léger (FLAC).</span></span></label>
+    </div>
+    <p class="petit" style="margin-top:10px"><label>Format (test) :
+      <select id="format">
+        <option value="mp3">MP3 — se lit partout (conseillé)</option>
+        <option value="aac">AAC (.m4a)</option>
+        <option value="opus">Opus (.ogg) — format des vocaux WhatsApp</option>
+      </select></label></p>
+    <div class="rangee"><button id="preparer">Préparer</button></div>
+    <div id="resultats" style="display:grid;gap:12px;margin-top:12px"></div>
+  </section>
+
+  <section class="carte">
+    <h2>3. Le test WhatsApp</h2>
+    <ol class="petit">
+      <li>Préparez la version 8compress, écoutez-la ici.</li>
+      <li>Appuyez sur « Envoyer », choisissez WhatsApp et un contact (ou vous-même).</li>
+      <li>Notez : arrive-t-il comme un <b>audio</b> qu'on écoute directement, ou comme un <b>document</b> ? Le son est-il bon ?</li>
+      <li>Essayez aussi d'envoyer l'original : WhatsApp l'accepte-t-il ?</li>
+    </ol>
+  </section>
+
+  <section class="carte">
+    <h2>Rapport</h2>
+    <p class="petit">Copiez ce texte et envoyez-le pour l'analyse.</p>
+    <textarea id="rapport" readonly></textarea>
+    <div class="rangee" style="margin-top:8px"><button class="second" id="copier">Copier le rapport</button></div>
+  </section>
+
+  <p class="petit">Encodeurs : <a href="https://lame.sourceforge.io/">LAME</a> (MP3), FFmpeg (AAC), libFLAC, via Mediabunny — licences dans <code>vendor/licences-audio</code>.</p>
+</main>
+<script type="module" src="./labo.js"></script>
+</body>
+</html>
