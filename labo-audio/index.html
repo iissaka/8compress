@@ -15,6 +15,7 @@
     --discret: #8a6b75; --corail: #f25d5b; --vert: #1faa54; --vert-doux: #e7f6ec; --alerte: #b3261e; --alerte-doux: #fdecea;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--fond); color: var(--texte); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 720px; margin: 0 auto; padding: 20px 16px 60px; display: grid; gap: 16px; }
   header { display: flex; align-items: center; gap: 12px; }
@@ -49,6 +50,15 @@
   .ok { background: var(--vert-doux); color: #17704a; border-radius: 10px; padding: 8px 10px; }
   .erreur { background: var(--alerte-doux); color: var(--alerte); border-radius: 10px; padding: 8px 10px; }
   textarea { width: 100%; min-height: 180px; font: 12px/1.4 ui-monospace, Consolas, monospace; border: 1px solid var(--ligne); border-radius: 10px; padding: 8px; }
+  .enreg { display: grid; gap: 10px; margin: 6px 0 4px; }
+  button.stop { background: var(--titre); }
+  .chrono { font: 600 1.4rem/1 ui-monospace, Consolas, monospace; color: var(--alerte); font-variant-numeric: tabular-nums; }
+  .chrono::before { content: "● "; animation: clignote 1s steps(2) infinite; }
+  @keyframes clignote { 50% { opacity: 0; } }
+  .niveau { height: 10px; background: var(--ligne); border-radius: 99px; overflow: hidden; }
+  .niveau i { display: block; height: 100%; width: 0; background: var(--vert); transition: width .08s linear; }
+  .ou { margin-top: 6px; }
+  #infoSource { margin-top: 8px; display: grid; gap: 8px; }
   ol { margin: 0; padding-left: 20px; }
   ol li { margin-bottom: 4px; }
 </style>
@@ -66,6 +76,16 @@
   <section class="carte">
     <h2>1. Choisir un audio</h2>
     <p class="petit">Un enregistrement lourd : prêche, conférence, musique, voix off… (MP3, WAV, M4A, FLAC, OGG, ou une vidéo dont on garde le son).</p>
+    <div class="enreg">
+      <div class="rangee">
+        <button id="enregistrer">🎙 Enregistrer</button>
+        <button id="arreter" class="stop" hidden>■ Arrêter</button>
+        <span id="chrono" class="chrono" hidden>0:00</span>
+      </div>
+      <div id="niveau" class="niveau" hidden><i></i></div>
+      <p id="conseilEnreg" class="petit" hidden>Gardez cette page ouverte et l'écran allumé jusqu'à « Arrêter ».</p>
+    </div>
+    <p class="petit ou">ou choisissez un fichier déjà enregistré :</p>
     <input type="file" id="audio" accept="audio/*,video/*,.wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.3gp,.3ga,.amr">
     <div id="infoSource"></div>
   </section>

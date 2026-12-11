@@ -7,7 +7,12 @@ import {
 
 const $ = s => document.querySelector(s);
 const lignesRapport = [];
-function rapport(...l) { lignesRapport.push(...l); $('#rapport').value = lignesRapport.join('\n'); }
+function rapport(...l) {
+  lignesRapport.push(...l);
+  const z = $('#rapport');
+  z.value = lignesRapport.join('\n');
+  z.scrollTop = z.scrollHeight; // montrer les dernières lignes
+}
 
 const mo = o => o >= 1048576 ? (o / 1048576).toFixed(1).replace('.', ',') + ' Mo' : Math.round(o / 1024) + ' Ko';
 const kbps = b => Math.round(b / 1000) + ' kbit/s';
@@ -89,12 +94,18 @@ window.addEventListener('unhandledrejection', e => rapport('ERREUR page : ' + (e
 const LIMITE_LECTURE = 30; // secondes
 let source = null, descSource = null, numeroChoix = 0;
 $('#audio').addEventListener('cancel', () => rapport('', 'Choix de fichier annulé (aucun fichier reçu).'));
-$('#audio').addEventListener('change', async e => {
+$('#audio').addEventListener('change', e => chargerSource(e.target.files[0] || null));
+
+// Lit un audio (fichier choisi ou enregistrement) et ouvre l'étape « Préparer » s'il est lisible.
+// Pour un enregistrement, le bouton « Garder l'enregistrement » reste affiché quoi qu'il arrive.
+async function chargerSource(fichier, enregistrement = false) {
   const numero = ++numeroChoix;
-  source = e.target.files[0] || null;
+  source = fichier;
   descSource = null;
   const zone = $('#infoSource');
-  zone.replaceChildren();
+  const extras = enregistrement && fichier ? [boutonGarder(fichier)] : [];
+  const remplir = (...n) => zone.replaceChildren(...n, ...extras);
+  remplir();
   $('#resultats').replaceChildren();
   $('#etapePreparer').hidden = true;
   if (!source) {
@@ -122,7 +133,7 @@ $('#audio').addEventListener('change', async e => {
     if (numero !== numeroChoix) return; // un autre fichier a été choisi entre-temps
     descSource = d;
     rapport('Lecture en ' + sec((performance.now() - t0) / 1000));
-    zone.replaceChildren(tableau(lignesDescription(descSource)));
+    remplir(tableau(lignesDescription(descSource)));
     rapport('', '--- Audio choisi ---', resume(descSource));
     if (!descSource.codec) {
       zone.append(el('p', { className: 'erreur', textContent: descSource.pisteAudio ? 'Le son de ce fichier est dans un format non pris en charge (par exemple AMR, des vieux enregistreurs). Réglez l’enregistreur sur M4A ou MP3.' : 'Ce fichier ne contient pas de son.' }));
@@ -138,11 +149,154 @@ $('#audio').addEventListener('change', async e => {
   } catch (err) {
     if (numero !== numeroChoix) return;
     descSource = null;
-    lecture.remove();
-    zone.append(el('p', { className: 'erreur', textContent: 'Fichier illisible : ' + err.message }));
+    lecture.replaceWith(el('p', { className: 'erreur', textContent: 'Fichier illisible : ' + err.message }));
     rapport('Fichier illisible : ' + err.message);
   }
+}
+
+// ---------- Enregistrer directement depuis la page ----------
+// Le son est gardé en bonne qualité (Opus ou AAC à 128 kbit/s selon le téléphone),
+// puis devient l'audio choisi : on le prépare ensuite comme un fichier.
+const TYPES_ENREG = ['audio/webm;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
+const horloge = s => {
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
+};
+const erreurZone = texte => $('#infoSource').replaceChildren(el('p', { className: 'erreur', textContent: texte }));
+let enreg = null;
+
+function boutonGarder(fichier) {
+  const b = el('button', { className: 'second', textContent: 'Garder l’enregistrement (' + mo(fichier.size) + ')' });
+  b.addEventListener('click', () => {
+    const a = el('a', { href: URL.createObjectURL(fichier), download: fichier.name });
+    document.body.append(a); a.click(); a.remove();
+  });
+  return el('div', { className: 'rangee' }, b);
+}
+
+function afficherEnregistrement(actif) {
+  $('#enregistrer').hidden = actif;
+  $('#enregistrer').disabled = false;
+  for (const s of ['#arreter', '#chrono', '#niveau', '#conseilEnreg']) $(s).hidden = !actif;
+  $('#audio').disabled = actif;
+  $('#chrono').textContent = '0:00';
+  $('#niveau i').style.width = '0';
+}
+
+$('#enregistrer').addEventListener('click', async () => {
+  if (enreg) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder !== 'function') {
+    erreurZone('Ce navigateur ne permet pas d’enregistrer ici. Utilisez l’enregistreur du téléphone, puis choisissez le fichier ci-dessous.');
+    rapport('', 'Enregistrement impossible : micro ou MediaRecorder absent.');
+    return;
+  }
+  $('#enregistrer').disabled = true;
+  let flux;
+  try {
+    // Son brut, sans traitement du téléphone (pas de réduction de bruit qui abîme la voix ou la musique).
+    flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch (err) {
+    $('#enregistrer').disabled = false;
+    const texte = err.name === 'NotAllowedError' || err.name === 'SecurityError'
+      ? 'Le micro est refusé. Autorisez le micro pour ce site (cadenas ou ⓘ à côté de l’adresse → Autorisations → Micro), puis réessayez.'
+      : err.name === 'NotFoundError' ? 'Aucun micro trouvé sur cet appareil.'
+      : err.name === 'NotReadableError' ? 'Le micro est déjà utilisé par une autre application (appel, enregistreur…). Fermez-la puis réessayez.'
+      : 'Micro indisponible : ' + err.message;
+    erreurZone(texte);
+    rapport('', 'Micro refusé ou indisponible : ' + err.name + ' ' + err.message);
+    return;
+  }
+  const type = TYPES_ENREG.find(t => MediaRecorder.isTypeSupported(t)) || '';
+  let recorder;
+  try {
+    recorder = new MediaRecorder(flux, type ? { mimeType: type, audioBitsPerSecond: 128_000 } : { audioBitsPerSecond: 128_000 });
+  } catch (err) {
+    flux.getTracks().forEach(t => t.stop());
+    $('#enregistrer').disabled = false;
+    erreurZone('Enregistrement impossible : ' + err.message);
+    rapport('', 'MediaRecorder impossible : ' + err.message);
+    return;
+  }
+  const morceaux = [];
+  recorder.ondataavailable = e => { if (e.data && e.data.size) morceaux.push(e.data); };
+  recorder.onerror = e => { rapport('ERREUR enregistrement : ' + (e.error && (e.error.message || e.error.name) || 'inconnue')); arreter('erreur'); };
+  const piste = flux.getAudioTracks()[0];
+  piste.addEventListener('ended', () => arreter('micro coupé par le téléphone'));
+  enreg = { recorder, flux, morceaux, debut: Date.now(), type };
+
+  // Niveau du micro : montre que le son arrive.
+  try {
+    const ctx = new AudioContext();
+    const analyse = ctx.createAnalyser();
+    analyse.fftSize = 1024;
+    ctx.createMediaStreamSource(flux).connect(analyse);
+    const tab = new Float32Array(analyse.fftSize);
+    const e = enreg;
+    e.contexte = ctx;
+    const boucle = () => {
+      if (enreg !== e) return;
+      analyse.getFloatTimeDomainData(tab);
+      let crete = 0;
+      for (const v of tab) { const a = v < 0 ? -v : v; if (a > crete) crete = a; }
+      $('#niveau i').style.width = Math.min(100, Math.round(Math.sqrt(crete) * 110)) + '%';
+      e.image = requestAnimationFrame(boucle);
+    };
+    boucle();
+  } catch (err) { /* pas d'indicateur de niveau */ }
+
+  recorder.start(1000); // un morceau par seconde : un arrêt brutal garde ce qui précède
+  enreg.minuterie = setInterval(() => { if (enreg) $('#chrono').textContent = horloge((Date.now() - enreg.debut) / 1000); }, 500);
+  source = null; descSource = null; numeroChoix++;
+  $('#infoSource').replaceChildren();
+  $('#resultats').replaceChildren();
+  $('#etapePreparer').hidden = true;
+  afficherEnregistrement(true);
+  await garderEcranAllume(true);
+  const r = piste.getSettings ? piste.getSettings() : {};
+  rapport('', '--- Enregistrement ---', `Micro : ${piste.label || '?'} · ${r.sampleRate || '?'} Hz · ${r.channelCount || '?'} canal(aux) · format ${recorder.mimeType || type || 'par défaut'}`);
 });
+
+$('#arreter').addEventListener('click', () => arreter('bouton Arrêter'));
+
+async function arreter(raison) {
+  const e = enreg;
+  if (!e || e.arret) return;
+  e.arret = true;
+  $('#arreter').disabled = true;
+  const fini = new Promise(r => e.recorder.addEventListener('stop', r, { once: true }));
+  try { if (e.recorder.state !== 'inactive') e.recorder.stop(); } catch (err) { /* déjà arrêté */ }
+  await Promise.race([fini, new Promise(r => setTimeout(r, 3000))]);
+  e.flux.getTracks().forEach(t => t.stop());
+  clearInterval(e.minuterie);
+  cancelAnimationFrame(e.image);
+  try { if (e.contexte) e.contexte.close(); } catch (err) { /* rien */ }
+  enreg = null;
+  afficherEnregistrement(false);
+  $('#arreter').disabled = false;
+  await garderEcranAllume(false);
+  const duree = (Date.now() - e.debut) / 1000;
+  const type = (e.recorder.mimeType || e.type || 'audio/webm').split(';')[0];
+  const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+  const d = new Date(), z = n => String(n).padStart(2, '0');
+  const nom = `enregistrement-${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}-${z(d.getHours())}h${z(d.getMinutes())}.${ext}`;
+  const fichier = new File(e.morceaux, nom, { type });
+  rapport(`Arrêt (${raison}) après ${sec(duree)} · ${mo(fichier.size)}`);
+  if (!fichier.size) {
+    erreurZone('Rien n’a été enregistré. Vérifiez que le micro fonctionne, puis réessayez.');
+    return;
+  }
+  await chargerSource(fichier, true);
+}
+
+// Page cachée (autre application, écran verrouillé) : noté, car l'enregistrement peut s'arrêter.
+document.addEventListener('visibilitychange', () => {
+  if (!enreg) return;
+  const t = horloge((Date.now() - enreg.debut) / 1000);
+  if (document.hidden) rapport(`Page cachée pendant l’enregistrement (à ${t}).`);
+  else { rapport(`Page de retour (à ${t}).`); garderEcranAllume(true); }
+});
+window.addEventListener('beforeunload', e => { if (enreg) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- Réglages ----------
 // Débits visés selon le choix et le format (bit/s).
@@ -175,6 +329,7 @@ function reglages(desc, mode, format) {
 let verrouEcran = null;
 async function garderEcranAllume(oui) {
   try {
+    if (oui && verrouEcran && !verrouEcran.released) return;
     if (oui && navigator.wakeLock) verrouEcran = await navigator.wakeLock.request('screen');
     else if (!oui && verrouEcran) { await verrouEcran.release(); verrouEcran = null; }
   } catch (e) { /* non disponible */ }
