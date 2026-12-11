@@ -62,6 +62,7 @@ async function decrire(fichier) {
     d.duree = await input.computeDuration();
     d.video = !!(await input.getPrimaryVideoTrack());
     const a = await input.getPrimaryAudioTrack();
+    d.pisteAudio = !!a;
     if (a) {
       d.codec = await a.getCodec();
       d.frequence = await a.getSampleRate();
@@ -81,21 +82,51 @@ const lignesDescription = d => [
 ];
 const resume = d => `${d.nom} : ${mo(d.taille)}, ${d.format || '?'}${d.video ? ' (vidéo)' : ''}, ${d.codec || 'PAS DE SON'} ${d.frequence || '?'} Hz ${d.canaux || '?'} canal(aux) ${d.debit ? kbps(d.debit) : '?'}, ${d.duree ? sec(d.duree) : '?'}`;
 
-let source = null, descSource = null;
+// Toute erreur imprévue est notée dans le rapport (sinon rien ne s'affiche sur le téléphone).
+window.addEventListener('error', e => rapport('ERREUR page : ' + (e.message || e)));
+window.addEventListener('unhandledrejection', e => rapport('ERREUR page : ' + (e.reason && e.reason.message || e.reason)));
+
+const LIMITE_LECTURE = 30; // secondes
+let source = null, descSource = null, numeroChoix = 0;
+$('#audio').addEventListener('cancel', () => rapport('', 'Choix de fichier annulé (aucun fichier reçu).'));
 $('#audio').addEventListener('change', async e => {
+  const numero = ++numeroChoix;
   source = e.target.files[0] || null;
+  descSource = null;
   const zone = $('#infoSource');
   zone.replaceChildren();
   $('#resultats').replaceChildren();
   $('#etapePreparer').hidden = true;
-  if (!source) return;
-  zone.append(el('p', { className: 'petit', textContent: 'Lecture…' }));
+  if (!source) {
+    zone.append(el('p', { className: 'erreur', textContent: 'Aucun fichier reçu. Réessayez en choisissant le fichier dans « Fichiers » ou « Audio ».' }));
+    rapport('', 'Aucun fichier reçu après le choix.');
+    return;
+  }
+  const recu = `${source.name || '(sans nom)'} · ${mo(source.size)} · type « ${source.type || 'inconnu'} »`;
+  rapport('', 'Fichier reçu : ' + recu);
+  zone.append(el('p', { className: 'petit', textContent: 'Reçu : ' + recu }));
+  if (!source.size) {
+    zone.append(el('p', { className: 'erreur', textContent: 'Le fichier est vide (0 octet). Si l\'enregistrement vient de se terminer, attendez quelques secondes et choisissez-le à nouveau.' }));
+    rapport('Fichier vide (0 octet).');
+    return;
+  }
+  const lecture = el('p', { className: 'petit', textContent: 'Lecture…' });
+  zone.append(lecture);
+  const t0 = performance.now();
   try {
-    descSource = await decrire(source);
+    let minuteur;
+    const delai = new Promise((_, rejeter) => {
+      minuteur = setTimeout(() => rejeter(new Error(`la lecture dépasse ${LIMITE_LECTURE} s (format peut-être non pris en charge)`)), LIMITE_LECTURE * 1000);
+    });
+    const d = await Promise.race([decrire(source), delai]).finally(() => clearTimeout(minuteur));
+    if (numero !== numeroChoix) return; // un autre fichier a été choisi entre-temps
+    descSource = d;
+    rapport('Lecture en ' + sec((performance.now() - t0) / 1000));
     zone.replaceChildren(tableau(lignesDescription(descSource)));
     rapport('', '--- Audio choisi ---', resume(descSource));
     if (!descSource.codec) {
-      zone.append(el('p', { className: 'erreur', textContent: 'Ce fichier ne contient pas de son.' }));
+      zone.append(el('p', { className: 'erreur', textContent: descSource.pisteAudio ? 'Le son de ce fichier est dans un format non pris en charge (par exemple AMR, des vieux enregistreurs). Réglez l’enregistreur sur M4A ou MP3.' : 'Ce fichier ne contient pas de son.' }));
+      rapport(descSource.pisteAudio ? 'Son dans un format inconnu (codec non reconnu).' : 'Aucune piste son.');
       return;
     }
     if (descSource.lisible === false) {
@@ -105,7 +136,10 @@ $('#audio').addEventListener('change', async e => {
     }
     $('#etapePreparer').hidden = false;
   } catch (err) {
-    zone.replaceChildren(el('p', { className: 'erreur', textContent: 'Fichier illisible : ' + err.message }));
+    if (numero !== numeroChoix) return;
+    descSource = null;
+    lecture.remove();
+    zone.append(el('p', { className: 'erreur', textContent: 'Fichier illisible : ' + err.message }));
     rapport('Fichier illisible : ' + err.message);
   }
 });
